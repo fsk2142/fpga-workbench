@@ -1603,7 +1603,7 @@ endmodule
         self.assertEqual(rc, 0, report)
         self.assertEqual(report["status"], "pass", report)
 
-        sibling = self.make_module(
+        self.make_module(
             "sib_pkg",
             """package sib;
     localparam logic [3:0] ONE = 4'd1;

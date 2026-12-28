@@ -50,11 +50,12 @@ description: "写 FPGA RTL、改 Verilog/SystemVerilog、整理 .sv/.v 格式、
 
 ```text
 python -B "<skill>/scripts/fsk_wb.py" gate --fix --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fsk_wb.py" est-timing "<module-dir>"
 python -B "<skill>/scripts/fsk_wb.py" check --profile hw --json --root "<project>" "<edited-rtl-file>"
 python -B "<skill>/scripts/fsk_wb.py" check --profile core --json --root "<project>" "<edited-rtl-file>"
 python -B "<skill>/scripts/fsk_wb.py" check --profile habits --json --root "<project>" "<edited-rtl-file>"
 ```
 
-路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。装好 `pyslang 12.3+` 与 Python 3.11+ 后，可选用 `check --profile semantic`（M01–M29 共 37 条原子规则，支持 `--quick` 跳过 M15/M16/M18–M20/M25 慢速扩展检查、`--rules M01,M15` 规则过滤含父组自动展开与 `--sweep-params` 参数边界扫描）或 `doctor --semantic`，详见[语义检查](references/semantic-checks.md)；默认 core/habits 不依赖 pyslang。
+路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。装好 `pyslang 12.3+` 与 Python 3.11+ 后，可选用 `check --profile semantic`（M01–M29 共 37 条原子规则，支持 `--quick` 跳过 M15/M16/M18–M20/M25 慢速扩展检查、`--rules M01,M15` 规则过滤含父组自动展开与 `--sweep-params` 参数边界扫描）或 `doctor --semantic`，详见[语义检查](references/semantic-checks.md)；默认 core/habits 不依赖 pyslang。装好 OSS CAD Suite（`Yosys` 含 `read_slang` + `Verilator`）后，可在进 QuestaSim 仿真前对叶子/中等模块运行 `fsk_wb.py est-timing <module>` 做 3–12 秒快筛（Verilator 仅 6 项硬错阻断 + Yosys 单周期逻辑级数 `LOW/MEDIUM/HIGH` 风险分级；不能替代 Vivado 综合签核）。
 
 交付时说明实际修改、适用规则和未确认项，分别描述编写状态与验证证据。此 skill 不安装工具、不启动服务，也不执行仿真、综合、实现或上板。

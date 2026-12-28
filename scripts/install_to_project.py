@@ -157,6 +157,17 @@ def skill_changes(project, destination, source_root, host, mode):
         if current is not None and current[0] == "local":
             raise ValueError(f"Existing skill is unmanaged. Move it aside to install Workbench: {path}")
         changes.append((path, source, digest, current))
+
+    # Also manage bundled rules/ alongside skills/ (.agents/rules or .dsh/rules) so ../../rules/*.md links resolve.
+    rules_source = WORKBENCH / "rules"
+    if directory_exists(rules_source):
+        rules_digest = skill_digest(rules_source, source=True)
+        rules_dest = destination.parent / "rules"
+        current_rules = skill_state(rules_dest, rules_source, rules_digest)
+        if current_rules != (mode, rules_digest) and not (mode == "copy" and current_rules == ("local", rules_digest)):
+            if current_rules is not None and current_rules[0] == "local":
+                raise ValueError(f"Existing rules directory is unmanaged. Move it aside to install Workbench: {rules_dest}")
+            changes.append((rules_dest, rules_source, rules_digest, current_rules))
     return changes
 
 

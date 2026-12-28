@@ -608,3 +608,119 @@ module DSP48E2 #(
     input  logic RSTP = 1'b0
 );
 endmodule
+
+module IDELAYCTRL #(
+    parameter SIM_DEVICE = "7SERIES"
+) (
+    output logic RDY,
+    input  logic REFCLK = 1'b0,
+    input  logic RST = 1'b0
+);
+endmodule
+
+module IDELAYE2 #(
+    parameter CINVCTRL_SEL = "FALSE",
+    parameter DELAY_SRC = "IDATAIN",
+    parameter HIGH_PERFORMANCE_MODE = "FALSE",
+    parameter IDELAY_TYPE = "FIXED",
+    parameter integer IDELAY_VALUE = 0,
+    parameter PIPE_SEL = "FALSE",
+    parameter real REFCLK_FREQUENCY = 200.0,
+    parameter SIGNAL_PATTERN = "DATA"
+) (
+    output logic [4:0] CNTVALUEOUT,
+    output logic DATAOUT,
+    input  logic C = 1'b0,
+    input  logic CE = 1'b0,
+    input  logic CINVCTRL = 1'b0,
+    input  logic [4:0] CNTVALUEIN = '0,
+    input  logic DATAIN = 1'b0,
+    input  logic IDATAIN = 1'b0,
+    input  logic INC = 1'b0,
+    input  logic LD = 1'b0,
+    input  logic LDPIPEEN = 1'b0,
+    input  logic REGRST = 1'b0
+);
+endmodule
+
+module ODELAYE2 #(
+    parameter CINVCTRL_SEL = "FALSE",
+    parameter DELAY_SRC = "ODATAIN",
+    parameter HIGH_PERFORMANCE_MODE = "FALSE",
+    parameter ODELAY_TYPE = "FIXED",
+    parameter integer ODELAY_VALUE = 0,
+    parameter PIPE_SEL = "FALSE",
+    parameter real REFCLK_FREQUENCY = 200.0,
+    parameter SIGNAL_PATTERN = "DATA"
+) (
+    output logic [4:0] CNTVALUEOUT,
+    output logic DATAOUT,
+    input  logic C = 1'b0,
+    input  logic CE = 1'b0,
+    input  logic CINVCTRL = 1'b0,
+    input  logic CLKIN = 1'b0,
+    input  logic [4:0] CNTVALUEIN = '0,
+    input  logic INC = 1'b0,
+    input  logic LD = 1'b0,
+    input  logic LDPIPEEN = 1'b0,
+    input  logic ODATAIN = 1'b0,
+    input  logic REGRST = 1'b0
+);
+endmodule
+
+module IDELAYE3 #(
+    parameter CASCADE = "NONE",
+    parameter DELAY_FORMAT = "TIME",
+    parameter DELAY_SRC = "IDATAIN",
+    parameter DELAY_TYPE = "FIXED",
+    parameter integer DELAY_VALUE = 0,
+    parameter IS_CLK_INVERTED = 1'b0,
+    parameter IS_RST_INVERTED = 1'b0,
+    parameter LOOPBACK = "FALSE",
+    parameter real REFCLK_FREQUENCY = 300.0,
+    parameter SIM_DEVICE = "ULTRASCALE_PLUS",
+    parameter UPDATE_MODE = "ASYNC"
+) (
+    output logic CASC_OUT,
+    output logic [8:0] CNTVALUEOUT,
+    output logic DATAOUT,
+    input  logic CASC_IN = 1'b0,
+    input  logic CASC_RETURN = 1'b0,
+    input  logic CE = 1'b0,
+    input  logic CLK = 1'b0,
+    input  logic [8:0] CNTVALUEIN = '0,
+    input  logic DATAIN = 1'b0,
+    input  logic EN_VTC = 1'b1,
+    input  logic IDATAIN = 1'b0,
+    input  logic INC = 1'b0,
+    input  logic LOAD = 1'b0,
+    input  logic RST = 1'b0
+);
+endmodule
+
+module ODELAYE3 #(
+    parameter CASCADE = "NONE",
+    parameter DELAY_FORMAT = "TIME",
+    parameter DELAY_TYPE = "FIXED",
+    parameter integer DELAY_VALUE = 0,
+    parameter IS_CLK_INVERTED = 1'b0,
+    parameter IS_RST_INVERTED = 1'b0,
+    parameter real REFCLK_FREQUENCY = 300.0,
+    parameter SIM_DEVICE = "ULTRASCALE_PLUS",
+    parameter UPDATE_MODE = "ASYNC"
+) (
+    output logic CASC_OUT,
+    output logic [8:0] CNTVALUEOUT,
+    output logic DATAOUT,
+    input  logic CASC_IN = 1'b0,
+    input  logic CASC_RETURN = 1'b0,
+    input  logic CE = 1'b0,
+    input  logic CLK = 1'b0,
+    input  logic [8:0] CNTVALUEIN = '0,
+    input  logic EN_VTC = 1'b1,
+    input  logic INC = 1'b0,
+    input  logic LOAD = 1'b0,
+    input  logic ODATAIN = 1'b0,
+    input  logic RST = 1'b0
+);
+endmodule

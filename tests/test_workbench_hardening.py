@@ -127,15 +127,16 @@ class WorkbenchHardeningTests(unittest.TestCase):
             self.assertIn("100/-", metric)
 
     def test_round2_audit_fixes(self):
-        # 1) --version & package.json includes rules/ at 0.2.0
+        # 1) --version matches plugin.json & package.json and package.json includes rules/
         ver_out = subprocess.run(
             [sys.executable, "-B", str(CLI), "--version"],
             capture_output=True, text=True, encoding="utf-8", check=True,
         ).stdout
-        self.assertIn("0.2.0", ver_out)
         pkg = json.loads((PLUGIN_ROOT / "package.json").read_text(encoding="utf-8"))
+        plug = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
         self.assertIn("rules", pkg["files"])
-        self.assertEqual(pkg["version"], "0.2.0")
+        self.assertEqual(pkg["version"], plug["version"])
+        self.assertIn(pkg["version"], ver_out)
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

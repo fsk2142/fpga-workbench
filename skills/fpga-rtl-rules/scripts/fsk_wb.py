@@ -73,6 +73,7 @@ def main(argv=None):
     commands.add_parser("check", add_help=False, help="检查 RTL，支持 hw、core、habits、full 和 semantic")
     commands.add_parser("tidy", add_help=False, help="预演或应用支持的格式整理")
     commands.add_parser("gate", add_help=False, help="一条龙 RTL 闭环门禁（可选 --fix 机修 + hw/core + habits + 自动 semantic）")
+    commands.add_parser("est-timing", add_help=False, help="不开 Vivado 的秒级预综合快筛（Verilator --lint-only + Yosys-slang 单周期逻辑级数与资源粗估）")
     commands.add_parser("new", add_help=False, help="从模板创建模块、子系统或板级工程")
     commands.add_parser("doc", add_help=False, help="受控更新验证/综合/实现/快照/踩坑文档")
     commands.add_parser("doctor", add_help=False, help="执行 D1–D7（+ 可选 D8 语义检查）规范与刚性骨架门禁巡检")
@@ -88,12 +89,13 @@ def main(argv=None):
     core.add_argument("--core-report", type=Path, help="与该工程根对应的 core JSON 报告")
     core.add_argument("--check", action="store_true", help="即时运行一次只读 core 与 habits 检查")
 
-    if args and args[0] in {"check", "tidy", "gate", "new", "doc", "doctor", "clean", "init-skeleton", "run", "wave-slice", "mutate"}:
+    if args and args[0] in {"check", "tidy", "gate", "est-timing", "new", "doc", "doctor", "clean", "init-skeleton", "run", "wave-slice", "mutate"}:
         command, *tail = args
         scripts = {
             "check": CHECK,
             "tidy": CLEANUP,
             "gate": SKILL / "scripts/workbench_gate.py",
+            "est-timing": SKILL / "scripts/workbench_est_timing.py",
             "new": SKILL.parent / "fpga-module-scaffold/scripts/scaffold_module.py",
             "doc": SKILL / "scripts/workbench_doc.py",
             "doctor": SKILL / "scripts/workbench_doctor.py",

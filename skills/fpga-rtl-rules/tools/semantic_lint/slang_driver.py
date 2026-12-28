@@ -271,7 +271,6 @@ def _format_diag(de, diag) -> str:
 
 def _sweep_candidates(comp, sm, top) -> list[tuple[str, object]]:
     """Find up to 4 top-module integer/unsigned sweepable parameters."""
-    import pyslang
     from pyslang.ast import InstanceBodySymbol, ParameterSymbol
 
     try:

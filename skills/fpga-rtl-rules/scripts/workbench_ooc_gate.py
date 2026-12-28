@@ -294,13 +294,11 @@ def _parse_control_sets_text(text: str) -> dict:
     lines = text.splitlines()
     # 1) Detailed Control Set Information table with "Bel Load Count" header.
     bel_col = None
-    slice_col = None
     for idx, line in enumerate(lines):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         lowered = [c.lower() for c in cells]
         if any("bel load count" in c for c in lowered):
             bel_col = next(i for i, c in enumerate(lowered) if "bel load count" in c)
-            slice_col = next((i for i, c in enumerate(lowered) if "slice load count" in c), None)
             data_started = False
             for row_line in lines[idx + 1 :]:
                 stripped = row_line.strip()

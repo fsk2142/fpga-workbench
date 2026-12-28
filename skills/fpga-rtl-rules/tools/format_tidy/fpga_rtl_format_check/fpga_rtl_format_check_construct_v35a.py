@@ -6,7 +6,7 @@ import re
 
 from fpga_rtl_format_common import Finding, in_spans, run, sim_only_spans
 from fpga_rtl_format_common.layout import processes
-from fpga_rtl_format_check_construct_v24 import NON_RESET_SUFFIX, RESET_SIGNAL_RE
+from fpga_rtl_format_check_construct_v24 import NON_RESET_SUFFIX
 
 
 RULE_ID = "V35a"

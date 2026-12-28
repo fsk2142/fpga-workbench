@@ -50,6 +50,7 @@ python -B scripts/install_to_project.py --target "C:\Work\demo" --host all
 ```powershell
 python -B scripts/fsk_wb.py gate --fix --root "C:\Work\demo" "C:\Work\demo\counter"
 python -B scripts/fsk_wb.py gate --fix --changed --root "C:\Work\demo"
+python -B scripts/fsk_wb.py est-timing "C:\Work\demo\counter"
 python -B scripts/fsk_wb.py check --profile hw --root "C:\Work\demo" "C:\Work\demo\counter\rtl\counter.sv"
 python -B scripts/fsk_wb.py check --profile core --root "C:\Work\demo" "C:\Work\demo\counter\rtl\counter.sv"
 python -B scripts/fsk_wb.py check --profile semantic --json --root "C:\Work\demo" "C:\Work\demo\counter"

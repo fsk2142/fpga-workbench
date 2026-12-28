@@ -204,6 +204,22 @@ class ProjectInstallTest(unittest.TestCase):
         self.assertEqual(list(external.iterdir()), [])
         self.assertFalse(self.agents.exists())
 
+    def test_bundled_rules_directory_is_synced_alongside_skills(self):
+        rules_src = self.source / "rules"
+        rules_src.mkdir()
+        (rules_src / "rtl-style.md").write_bytes(b"# RTL style\n")
+        self.assert_installed(self.install("deepseek"))
+        installed_rule = self.deepseek.parent / "rules" / "rtl-style.md"
+        self.assertTrue(installed_rule.is_file())
+        self.assertEqual(installed_rule.read_bytes(), b"# RTL style\n")
+        # Relative link ../../rules/rtl-style.md from skills/fpga-rtl-rules/SKILL.md resolves cleanly
+        resolved = (self.deepseek / "fpga-rtl-rules" / "../../rules/rtl-style.md").resolve()
+        self.assertEqual(resolved, installed_rule.resolve())
+        # Idempotent upgrade
+        (rules_src / "rtl-style.md").write_bytes(b"# RTL style v2\n")
+        self.assert_installed(self.install("deepseek"))
+        self.assertEqual(installed_rule.read_bytes(), b"# RTL style v2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

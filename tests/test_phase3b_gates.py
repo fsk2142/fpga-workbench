@@ -1,7 +1,6 @@
 """Phase 3B gate tests: OOC gate, path slicer, release audit, coverage parser, verif assets."""
 
 import json
-import math
 import shutil
 import subprocess
 import sys

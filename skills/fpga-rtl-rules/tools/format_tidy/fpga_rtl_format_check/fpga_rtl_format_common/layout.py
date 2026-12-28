@@ -397,12 +397,9 @@ def indentation(source, module_rows=None, *, attributed_declarations=None):
         module_signal_attribute = attributes and (module_direct or interface_direct) and signal
         if module_signal_attribute and attributed_declarations is not None:
             attributed_declarations[i] = len(line) - len(line.lstrip(" \t"))
-        fixed_column = False
-        sub_body_column = False
         if key in {"parameter", "localparam"} or ((module_direct or interface_direct) and signal) or module_type or type_close:
             # 参数和模块直属信号声明使用工程固定列。
             expected = 16
-            fixed_column = True
         elif flat_process or flat_close or flat_instance or flat_block or flat_block_close or (module_direct and key == "assign"):
             expected = 0
         elif module_header_close:
@@ -420,7 +417,6 @@ def indentation(source, module_rows=None, *, attributed_declarations=None):
             #     否则绝对列 16 会把它顶到声明头左边；
             #   * 声明之前已有可综合语句时，落在**那条语句的缩进**上（同一缩进位置），
             #     即「就在可综合语句后一个缩进的位置开始」。
-            sub_body_column = True
             scope = tuple(stack)
             head_indent = sub_program_head.get(scope)
             if scope in body_statement_indent:

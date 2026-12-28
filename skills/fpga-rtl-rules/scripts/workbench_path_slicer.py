@@ -360,7 +360,6 @@ def build_crit_slice(
                 high_info = candidate
     high_nets = list((high_info or {}).get("high", []) or []) + list((high_info or {}).get("warn", []) or [])
     high_net_names = {entry["name"].lower() for entry in high_nets}
-    high_net_lookup = {entry["name"].lower(): entry["fanout"] for entry in high_nets}
 
     threshold = _classification_family_threshold(part)
     entries: list[dict] = []

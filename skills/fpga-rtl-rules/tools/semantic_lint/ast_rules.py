@@ -362,7 +362,6 @@ class AstRuleRunner:
         return any(_is_reset_name(getattr(sym, "name", "")) for sym, _ in self._all_named_symbols(expr))
 
     def _conditional_refs_reset(self, cond):
-        A = self.AST
         for item in getattr(cond, "conditions", []) or []:
             expr = getattr(item, "expr", None)
             if expr is not None and self._references_reset(expr):

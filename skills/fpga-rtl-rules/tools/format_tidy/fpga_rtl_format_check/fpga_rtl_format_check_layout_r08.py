@@ -2,7 +2,6 @@
 """用途：检查 R08 等号列，输出可定位的源码诊断。"""
 
 import re
-from collections import Counter
 
 from fpga_rtl_format_common import Finding, INLINE_WAIVER, run
 from fpga_rtl_format_common.layout import next_tab_stop

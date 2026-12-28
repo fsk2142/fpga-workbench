@@ -44,7 +44,6 @@ class TemplateRulesTests(unittest.TestCase):
                     self.assertRegex(line, r'^\s*input\s+(?:wire|tri|var)\b', str(path))
 
     def test_templates_have_required_interface_box_above_module(self):
-        import json
         import subprocess
         import sys
         cli = ROOT / 'scripts/fsk_wb.py'

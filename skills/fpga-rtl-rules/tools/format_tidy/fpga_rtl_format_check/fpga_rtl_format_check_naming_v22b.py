@@ -8,7 +8,7 @@ import re
 from fpga_rtl_format_common import Finding, run
 from fpga_rtl_format_common.layout import processes, writes
 from fpga_rtl_format_check_layout_r59 import ASSIGN
-from fpga_rtl_format_check_naming_v22 import DECLARATION, SINGLE_BIT_RANGE, family
+from fpga_rtl_format_check_naming_v22 import SINGLE_BIT_RANGE, family
 
 
 RULE_ID = "V22b"

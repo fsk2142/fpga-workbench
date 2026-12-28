@@ -1,6 +1,5 @@
 """Single-source rigid skeleton schema for subsystem, module, and board_prj."""
 
-from pathlib import Path
 
 
 GITKEEP = ".gitkeep"

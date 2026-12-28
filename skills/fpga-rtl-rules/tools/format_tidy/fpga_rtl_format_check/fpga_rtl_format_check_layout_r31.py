@@ -80,7 +80,6 @@ def check(source):
                     formals = [("子程序形参方向", direction_offset, direction.end(1), indent+4)]
                     formals.extend(fields(code, skip_space(code,direction.end()), indent+16, indent+24, indent+68))
                     yield from check_fields(code, source.starts[row], formals)
-        body_has_statements = False
         for row in range(end_row+1, len(source.code_lines)):
             code = source.code_lines[row].rstrip("\r\n")
             if not code.strip():

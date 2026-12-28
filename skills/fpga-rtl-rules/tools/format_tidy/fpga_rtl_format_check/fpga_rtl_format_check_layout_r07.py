@@ -2,7 +2,6 @@
 """用途：检查 R07 实例端口列，输出可定位的源码诊断。"""
 
 import re
-from collections import Counter
 
 from fpga_rtl_format_common import Finding, run
 from fpga_rtl_format_common.layout import instances, next_tab_stop, read_list

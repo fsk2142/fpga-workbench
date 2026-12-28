@@ -12,7 +12,6 @@ party dependency is required beyond pyslang (already imported by ast_rules).
 from __future__ import annotations
 
 import math
-from pathlib import Path
 import re
 
 
@@ -164,7 +163,6 @@ class DepthAnalyzer:
         best = env.get(key)
         if best is None:
             best = 0.0
-            prefix_len = len(key)
             for k, v in env.items():
                 if isinstance(k, tuple) and k and k[0] == key:
                     if v > best:
@@ -900,7 +898,6 @@ class DepthAnalyzer:
 
     # ---- module body analysis ------------------------------------------------
     def analyze_body(self, body_key, body_nodes):
-        A = self.runner.AST
         procs = [n for n in body_nodes if _type_name(n) == "ProceduralBlockSymbol"]
         always_ffs = []
         comb_procs = []
@@ -1027,17 +1024,14 @@ class DepthAnalyzer:
             prev = aggregated.get(base_key)
             if prev is None or value > prev + _FP_EPS:
                 aggregated[base_key] = value
-        best_key = None
         best_depth = 0.0
         best_loc = None
         for base_key, value in aggregated.items():
             if value > best_depth + _FP_EPS:
                 best_depth = value
-                best_key = base_key
                 best_loc = locs.get(base_key, (None, 0.0))[0]
         if ff_rhs_max > best_depth + _FP_EPS:
             best_depth = ff_rhs_max
-            best_key = None
             best_loc = ff_rhs_loc
         if best_depth > 0.0 and best_loc is not None:
             serious_threshold = max(1.35 * self.n_red, 22.0)

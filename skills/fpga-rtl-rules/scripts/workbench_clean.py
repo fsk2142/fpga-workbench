@@ -1,6 +1,8 @@
 """Safely clean regenerable build and EDA runtime artifacts."""
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -168,6 +170,56 @@ def _handle_remove_readonly(func, path, exc):
         raise
 
 
+def _send_to_recycle_bin_windows(path: Path) -> None:
+    """Move a file or directory to the Windows Recycle Bin; never fall back to permanent delete."""
+    abs_path = os.path.abspath(str(path.resolve()))
+    if abs_path.startswith("\\\\?\\"):
+        abs_path = abs_path[4:]
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("wFunc", wintypes.UINT),
+            ("pFrom", wintypes.LPCWSTR),
+            ("pTo", wintypes.LPCWSTR),
+            ("fFlags", ctypes.c_uint16),
+            ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", ctypes.c_void_p),
+            ("lpszProgressTitle", wintypes.LPCWSTR),
+        ]
+
+    FO_DELETE = 0x0003
+    FOF_SILENT = 0x0004
+    FOF_NOCONFIRMATION = 0x0010
+    FOF_ALLOWUNDO = 0x0040
+    FOF_NOERRORUI = 0x0400
+
+    op = SHFILEOPSTRUCTW()
+    op.hwnd = None
+    op.wFunc = FO_DELETE
+    op.pFrom = abs_path + "\0\0"
+    op.pTo = None
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
+    op.fAnyOperationsAborted = False
+    op.hNameMappings = None
+    op.lpszProgressTitle = None
+
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc != 0 or op.fAnyOperationsAborted or path.exists():
+        raise OSError(f"Windows 回收站移动失败（SHFileOperationW rc={rc}，已中止且未永久删除）")
+
+
+def _safe_remove_item(item: Path) -> None:
+    if os.name == "nt":
+        _send_to_recycle_bin_windows(item)
+        return
+    if item.is_dir():
+        shutil.rmtree(item, onerror=_handle_remove_readonly)
+    elif item.is_file():
+        os.chmod(item, stat.S_IWRITE)
+        item.unlink()
+
+
 def run_clean(root: Path, apply: bool = False, as_json: bool = False) -> int:
     targets, skipped = scan_clean_targets(root)
     removed = []
@@ -176,11 +228,7 @@ def run_clean(root: Path, apply: bool = False, as_json: bool = False) -> int:
     if apply:
         for item in targets:
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, onerror=_handle_remove_readonly)
-                elif item.is_file():
-                    os.chmod(item, stat.S_IWRITE)
-                    item.unlink()
+                _safe_remove_item(item)
                 removed.append(item)
             except OSError as exc:
                 errors.append({"path": str(item), "error": str(exc)})
@@ -188,6 +236,7 @@ def run_clean(root: Path, apply: bool = False, as_json: bool = False) -> int:
     payload = {
         "root": str(root.resolve()),
         "mode": "apply" if apply else "dry-run",
+        "delete_mode": "recycle_bin" if os.name == "nt" else "unlink",
         "count": len(targets),
         "targets": [p.relative_to(root.resolve()).as_posix() for p in targets],
         "removed": [p.relative_to(root.resolve()).as_posix() for p in removed],
