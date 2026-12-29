@@ -369,6 +369,74 @@ class WorkbenchHygieneTest(unittest.TestCase):
         self.assertEqual(self.run_cli("clean", str(sub), "--apply", "--json").returncode, 0)
         self.assertFalse(stray_ini.exists())
 
+    def test_subsystem_dev_log_scaffold_skeleton_and_doc_cli(self):
+        sub = self.root / "devlog_sub"
+        res_sub = self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub))
+        self.assertEqual(res_sub.returncode, 0, res_sub.stderr)
+        dev_log = sub / "DEV_LOG.md"
+        self.assertTrue(dev_log.is_file())
+        content0 = dev_log.read_text(encoding="utf-8")
+        self.assertIn("## 速查索引", content0)
+        self.assertIn("## 一、方案与架构决策记录（ADR）", content0)
+        self.assertIn("## 二、问题排查与踩坑复盘（ISS）", content0)
+        self.assertIn("## 三、待后续优化 / 已知折中项（Open Trade-offs）", content0)
+
+        # Create a child module and verify add-adr & add-issue resolve up to subsystem DEV_LOG.md
+        res_mod = self.run_cli(
+            "new", "--kind", "module", "--subsystem", str(sub), "--name", "demo_ip", "--clock", "i_clk=5",
+        )
+        self.assertEqual(res_mod.returncode, 0, res_mod.stderr)
+        mod = sub / "demo_ip"
+
+        res_adr = self.run_cli(
+            "doc", "add-adr", str(mod),
+            "--title", "行缓存采用双 Bank BRAM",
+            "--modules", "demo_ip",
+            "--context", "KU5P 200MHz 吞吐 1 pixel/clk",
+            "--chosen", "双 Bank BRAM 乒乓",
+            "--benefits", "省 1200 LUTRAM，WNS +1.8ns",
+            "--tradeoffs", "多占 2 块 BRAM36",
+            "--rejected", "方案 B（LUTRAM）：布线拥塞且 WNS 不收敛",
+            "--rejected", "方案 C（URAM）：最小深度浪费且跨 SLR",
+            "--evidence", "OOC WNS +1.8ns",
+            "--commit", "abc1234",
+            "--date", "2026-12-29",
+        )
+        self.assertEqual(res_adr.returncode, 0, res_adr.stderr)
+        self.assertIn("ADR-001", res_adr.stdout)
+
+        res_iss = self.run_cli(
+            "doc", "add-issue", str(mod),
+            "--title", "for 循环组合链达 42 级导致时序违例",
+            "--modules", "demo_ip",
+            "--stage", "OOC综合",
+            "--symptom", "WNS -2.3ns, Logic Levels 42",
+            "--cause", "always_comb 内串行累加进位链",
+            "--fix", "改二叉树并拆两级流水",
+            "--verify", "重跑 OOC WNS +1.2ns，已同步 pitfalls.md",
+            "--commit", "def5678",
+            "--date", "2026-12-29",
+        )
+        self.assertEqual(res_iss.returncode, 0, res_iss.stderr)
+        self.assertIn("ISS-001", res_iss.stdout)
+
+        text = dev_log.read_text(encoding="utf-8")
+        self.assertIn("| `ADR-001` | 2026-12-29 | 架构选型 | `demo_ip` | 行缓存采用双 Bank BRAM | 已定案 |", text)
+        self.assertIn("| `ISS-001` | 2026-12-29 | OOC综合 | `demo_ip` | for 循环组合链达 42 级导致时序违例 | 已解决 |", text)
+        self.assertIn("### [ADR-001] 2026-12-29 | 行缓存采用双 Bank BRAM", text)
+        self.assertIn("方案 B（LUTRAM）", text)
+        self.assertIn("方案 C（URAM）", text)
+        self.assertIn("### [ISS-001] 2026-12-29 | for 循环组合链达 42 级导致时序违例", text)
+
+        # Bare subsystem missing DEV_LOG.md is restored cleanly by init-skeleton
+        sub2 = self.root / "devlog_sub_init"
+        sub2.mkdir()
+        (sub2 / ".fpga-workbench.json").write_text('{"kind": "subsystem", "name": "devlog_sub_init"}\n', encoding="utf-8")
+        res_init = self.run_cli("init-skeleton", str(sub2), "--json")
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+        self.assertIn("DEV_LOG.md", json.loads(res_init.stdout)["created"])
+        self.assertTrue((sub2 / "DEV_LOG.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

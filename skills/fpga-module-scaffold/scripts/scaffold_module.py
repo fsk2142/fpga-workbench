@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 
 
@@ -422,6 +423,32 @@ def create_subsystem(subsystem: Path):
     handoff = subsystem / "HANDOFF.md"
     if not handoff.exists():
         handoff.write_text(f"# {name} 工程交接\n\n- **更新日期**：{date.today().isoformat()}\n", encoding="utf-8")
+    dev_log = subsystem / "DEV_LOG.md"
+    if not dev_log.exists():
+        today = date.today().isoformat()
+        rtl_scripts = Path(__file__).resolve().parents[2] / "fpga-rtl-rules/scripts"
+        if rtl_scripts.is_dir() and str(rtl_scripts) not in sys.path:
+            sys.path.insert(0, str(rtl_scripts))
+        try:
+            from workbench_schema import dev_log_template
+            dev_log_text = dev_log_template(name, today)
+        except ImportError:
+            dev_log_text = (
+                f"# {name} — 开发决策与攻关日志（DEV_LOG）\n\n"
+                f"- **子系统**：`{name}` ｜ **最后更新**：{today}\n\n"
+                "## 速查索引\n\n"
+                "| 编号 | 日期 | 类型 | 涉及模块 | 主题摘要 | 状态 |\n"
+                "| --- | --- | --- | --- | --- | --- |\n"
+                "<!-- DEV_LOG_INDEX_END -->\n\n"
+                "## 一、方案与架构决策记录（ADR）\n\n"
+                "<!-- DEV_LOG_ADR_END -->\n\n"
+                "## 二、问题排查与踩坑复盘（ISS）\n\n"
+                "<!-- DEV_LOG_ISS_END -->\n\n"
+                "## 三、待后续优化 / 已知折中项（Open Trade-offs）\n\n"
+                "| 编号 | 涉及模块 | 当前折中方案 | 后续优化触发条件 | 关联记录 |\n"
+                "| --- | --- | --- | --- | --- |\n"
+            )
+        dev_log.write_text(dev_log_text, encoding="utf-8", newline="\n")
     return subsystem
 
 

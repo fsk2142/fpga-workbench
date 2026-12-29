@@ -10,7 +10,7 @@ globs: "**/*"
 ## 三层标准目录树
 
 1. **子系统根（`subsystem`）**
-   - 必选文件：`.fpga-workbench.json`、`README.md`、`HANDOFF.md`
+   - 必选文件：`.fpga-workbench.json`、`README.md`、`HANDOFF.md`、`DEV_LOG.md`
    - 必选目录：`ref/`、`scripts/`（空目录用 `.gitkeep` 占位）
    - 允许目录：`<module>/`、`<prefix>_top_prj/`、`build/`（运行期可删产物，不强制预先存在）
    - 禁止：在根目录堆放 `.docx`/`.txt`、`tools/`、`doc/`、`.format-tidy/`、`vu5p_bck/`、`_regress_all.ps1`、`HANDOVER.md`。

@@ -16,6 +16,7 @@ from workbench_schema import (
     MODULE_REQUIRED_SPEC_FILES,
     MODULE_REQUIRED_SUBDIRS,
     SUBSYSTEM_REQUIRED_DIRS,
+    dev_log_template,
 )
 
 
@@ -100,6 +101,8 @@ def _doc_stub(name: str, doc_name: str) -> str:
         return f"# {name}\n\n## 1. 功能框架与工程组成\n\n## 2. 常用命令\n\n## 3. 修订历史\n\n| 版本 | 日期 | 变更摘要 |\n| --- | --- | --- |\n| v1.0 | {today} | 初版建立 |\n"
     if doc_name == "HANDOFF.md":
         return f"# {name} 工程交接\n\n- **更新日期**：{today}\n"
+    if doc_name == "DEV_LOG.md":
+        return dev_log_template(name, today)
     return ""
 
 
@@ -139,6 +142,7 @@ def run_init_skeleton(root: Path, dry_run: bool = False, as_json: bool = False) 
     elif kind == "subsystem":
         _ensure_file(root / "README.md", _doc_stub(root.name, "README.md"), created, root, dry_run)
         _ensure_file(root / "HANDOFF.md", _doc_stub(root.name, "HANDOFF.md"), created, root, dry_run)
+        _ensure_file(root / "DEV_LOG.md", _doc_stub(root.name, "DEV_LOG.md"), created, root, dry_run)
         for d in SUBSYSTEM_REQUIRED_DIRS:
             _ensure_dir(root / d, created, root, dry_run)
         for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):

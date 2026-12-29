@@ -1283,6 +1283,106 @@ def cmd_add_pitfall(args) -> int:
     return 0
 
 
+def _resolve_subsystem_root(target: Path) -> Path:
+    cur = target.resolve(strict=True)
+    if cur.is_file():
+        cur = cur.parent
+    for cand in (cur, *cur.parents):
+        manifest = load_manifest(cand)
+        if manifest and manifest.get("kind") == "subsystem":
+            return cand
+    return cur
+
+
+def _md_cell(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "-").strip()).replace("|", "\\|")
+
+
+def _load_or_init_dev_log(target: Path, entry_date: str) -> tuple[Path, str]:
+    from workbench_schema import dev_log_template
+
+    subsys = _resolve_subsystem_root(target)
+    path = subsys / "DEV_LOG.md"
+    if not path.is_file():
+        text = dev_log_template(subsys.name, entry_date)
+    else:
+        text = path.read_text(encoding="utf-8-sig")
+    # Refresh last-updated date header if present
+    text = re.sub(
+        r"(\*\*最后更新\*\*：)\d{4}-\d{2}-\d{2}",
+        rf"\g<1>{entry_date}",
+        text,
+        count=1,
+    )
+    return path, text
+
+
+def _insert_before_marker(text: str, marker: str, fallback_heading: str, snippet: str) -> str:
+    if marker in text:
+        return text.replace(marker, snippet + marker, 1)
+    if fallback_heading and fallback_heading in text:
+        return text.replace(fallback_heading, snippet + "\n" + fallback_heading, 1)
+    return text.rstrip() + "\n\n" + snippet
+
+
+def cmd_add_adr(args) -> int:
+    entry_date = args.date or date.today().isoformat()
+    path, text = _load_or_init_dev_log(args.target, entry_date)
+    nums = [int(m) for m in re.findall(r"^### \[ADR-(\d+)\]", text, re.MULTILINE)]
+    next_id = max(nums, default=0) + 1
+    code = f"ADR-{next_id:03d}"
+
+    idx_row = (
+        f"| `{code}` | {entry_date} | 架构选型 | `{_md_cell(args.modules)}` | "
+        f"{_md_cell(args.title)} | {_md_cell(args.status)} |\n"
+    )
+    text = _insert_before_marker(text, "<!-- DEV_LOG_INDEX_END -->", "## 一、", idx_row)
+
+    rejected_lines = "\n".join(f"  - {item.strip()}" for item in args.rejected if item.strip())
+    entry = (
+        f"### [{code}] {entry_date} | {args.title.strip()}\n"
+        f"- **涉及模块**：`{args.modules.strip()}` ｜ **状态**：`{args.status.strip()}` ｜ **关联提交**：`{args.commit.strip()}`\n"
+        f"- **背景与约束**：{args.context.strip()}\n"
+        f"- **最终选型（方案 A）**：{args.chosen.strip()}\n"
+        f"  - **选型收益**：{args.benefits.strip()}\n"
+        f"  - **代价与权衡**：{args.tradeoffs.strip()}\n"
+        f"- **否决方案与原因**：\n{rejected_lines}\n"
+        f"- **验证证据**：{args.evidence.strip()}\n\n"
+    )
+    text = _insert_before_marker(text, "<!-- DEV_LOG_ADR_END -->", "## 二、", entry)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Appended {code} to {path}")
+    return 0
+
+
+def cmd_add_issue(args) -> int:
+    entry_date = args.date or date.today().isoformat()
+    path, text = _load_or_init_dev_log(args.target, entry_date)
+    nums = [int(m) for m in re.findall(r"^### \[ISS-(\d+)\]", text, re.MULTILINE)]
+    next_id = max(nums, default=0) + 1
+    code = f"ISS-{next_id:03d}"
+
+    idx_row = (
+        f"| `{code}` | {entry_date} | {_md_cell(args.stage)} | `{_md_cell(args.modules)}` | "
+        f"{_md_cell(args.title)} | {_md_cell(args.status)} |\n"
+    )
+    text = _insert_before_marker(text, "<!-- DEV_LOG_INDEX_END -->", "## 一、", idx_row)
+
+    entry = (
+        f"### [{code}] {entry_date} | {args.title.strip()}\n"
+        f"- **涉及模块与阶段**：`{args.modules.strip()}` ｜ 发现阶段：`{args.stage.strip()}` ｜ "
+        f"**状态**：`{args.status.strip()}` ｜ **关联提交**：`{args.commit.strip()}`\n"
+        f"- **现象与复现**：{args.symptom.strip()}\n"
+        f"- **根本原因**：{args.cause.strip()}\n"
+        f"- **解决方法**：{args.fix.strip()}\n"
+        f"- **验证与防复发**：{args.verify.strip()}\n\n"
+    )
+    text = _insert_before_marker(text, "<!-- DEV_LOG_ISS_END -->", "## 三、", entry)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Appended {code} to {path}")
+    return 0
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1351,6 +1451,33 @@ def main(argv=None) -> int:
     p_pit.add_argument("--cause", required=True)
     p_pit.add_argument("--rule", required=True)
 
+    p_adr = sub.add_parser("add-adr", help="向子系统 DEV_LOG.md 追加一条架构/方案选型决策（ADR）并更新索引")
+    p_adr.add_argument("target", type=Path, help="子系统根目录（或子系统内任意模块目录）")
+    p_adr.add_argument("--title", required=True, help="决策标题")
+    p_adr.add_argument("--modules", required=True, help="涉及模块名")
+    p_adr.add_argument("--context", required=True, help="背景与硬约束")
+    p_adr.add_argument("--chosen", required=True, help="最终选型方案 A")
+    p_adr.add_argument("--benefits", required=True, help="选型收益")
+    p_adr.add_argument("--tradeoffs", default="无显著额外代价", help="代价与权衡")
+    p_adr.add_argument("--rejected", action="append", required=True, help="否决方案与不选原因（可多次传入）")
+    p_adr.add_argument("--evidence", default="待补充", help="验证证据或数据")
+    p_adr.add_argument("--status", default="已定案", help="状态（默认：已定案）")
+    p_adr.add_argument("--commit", default="-", help="关联提交/版本")
+    p_adr.add_argument("--date", default=None, help="日期 YYYY-MM-DD（默认当天）")
+
+    p_iss = sub.add_parser("add-issue", help="向子系统 DEV_LOG.md 追加一条问题排查与踩坑复盘（ISS）并更新索引")
+    p_iss.add_argument("target", type=Path, help="子系统根目录（或子系统内任意模块目录）")
+    p_iss.add_argument("--title", required=True, help="问题标题")
+    p_iss.add_argument("--modules", required=True, help="涉及模块名")
+    p_iss.add_argument("--stage", default="仿真", help="发现阶段（RTL/est-timing/仿真/OOC综合/实现/上板）")
+    p_iss.add_argument("--symptom", required=True, help="现象与复现条件")
+    p_iss.add_argument("--cause", required=True, help="根本原因")
+    p_iss.add_argument("--fix", required=True, help="解决方法")
+    p_iss.add_argument("--verify", default="已验证", help="验证结论与防复发措施")
+    p_iss.add_argument("--status", default="已解决", help="状态（默认：已解决）")
+    p_iss.add_argument("--commit", default="-", help="关联提交/版本")
+    p_iss.add_argument("--date", default=None, help="日期 YYYY-MM-DD（默认当天）")
+
     args = parser.parse_args(argv)
     dispatch = {
         "update-synth": cmd_update_synth,
@@ -1359,6 +1486,8 @@ def main(argv=None) -> int:
         "sync-lint": cmd_sync_lint,
         "add-change": cmd_add_change,
         "add-pitfall": cmd_add_pitfall,
+        "add-adr": cmd_add_adr,
+        "add-issue": cmd_add_issue,
     }
     try:
         return dispatch[args.subcommand](args)

@@ -281,7 +281,7 @@ def check_single_file_hygiene(root: Path, target: Path):
             findings.append({
                 "rule": "W01",
                 "line": 1,
-                "reason": f"子系统根目录仅允许 README.md 与 HANDOFF.md，禁止新建 '{name}'。",
+                "reason": f"子系统根目录仅允许 README.md、HANDOFF.md 与 DEV_LOG.md，禁止新建 '{name}'。",
             })
 
     # W04: Line limits and required headings for controlled markdown
