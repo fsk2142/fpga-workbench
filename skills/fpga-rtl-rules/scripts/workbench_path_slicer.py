@@ -306,29 +306,28 @@ def _merge_windows(entries: list[dict], radius: int) -> list[dict]:
     return merged
 
 
+def _json_text(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def _serialize(payload: dict, max_tokens: int) -> str:
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    """Last-resort snippet-only trimming after structural progressive trimming is exhausted.
+
+    Never truncates file / ref / pattern_hint / net metadata fields.
+    """
+    text = _json_text(payload)
     while estimate_tokens(text) > max_tokens:
-        # Safety net: progressively shorten the longest string fields.
         candidates = []
-
-        def walk(obj, parent=None, key=None):
-            if isinstance(obj, dict):
-                for k, v in obj.items():
-                    walk(v, obj, k)
-            elif isinstance(obj, list):
-                for idx, v in enumerate(obj):
-                    walk(v, obj, idx)
-            elif isinstance(obj, str) and len(obj) > 24:
-                candidates.append((len(obj), parent, key))
-
-        walk(payload)
+        for idx, item in enumerate(payload.get("slices") or []):
+            snip = item.get("snippet") if isinstance(item, dict) else None
+            if isinstance(snip, str) and len(snip) > 16:
+                candidates.append((len(snip), idx))
         if not candidates:
             break
-        _, parent, key = max(candidates, key=lambda item: item[0])
-        value = parent[key]
-        parent[key] = value[: max(8, len(value) - 16)]
-        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        _, best_idx = max(candidates, key=lambda x: x[0])
+        snip = payload["slices"][best_idx]["snippet"]
+        payload["slices"][best_idx]["snippet"] = snip[: max(8, len(snip) - 16)]
+        text = _json_text(payload)
     return text
 
 
@@ -447,32 +446,35 @@ def build_crit_slice(
             "high_fanout": hf_payload,
         }
 
-    # Progressive trimming to satisfy token budget.
+    # Progressive structural trimming using read-only JSON token estimation so
+    # earlier stages are never short-circuited by destructive string truncation.
     payload = build_payload(merged, len(merged), 0, True)
-    text = _serialize(payload, max_tokens)
+    text = _json_text(payload)
     if estimate_tokens(text) > max_tokens:
         for radius in (3, 2, 1, 0):
             payload = build_payload(_merge_windows(entries, radius), len(merged), 0, True)
-            text = _serialize(payload, max_tokens)
+            text = _json_text(payload)
             if estimate_tokens(text) <= max_tokens:
                 break
     if estimate_tokens(text) > max_tokens:
         zero_windows = _merge_windows(entries, 0)
         for max_lines in (12, 8, 5, 3, 2, 1):
             payload = build_payload(zero_windows, len(zero_windows), max_lines, True)
-            text = _serialize(payload, max_tokens)
+            text = _json_text(payload)
             if estimate_tokens(text) <= max_tokens:
                 break
     if estimate_tokens(text) > max_tokens:
         zero_windows = _merge_windows(entries, 0)
         for max_slices in range(len(zero_windows), 0, -1):
             payload = build_payload(zero_windows, max_slices, 2, True)
-            text = _serialize(payload, max_tokens)
+            text = _json_text(payload)
             if estimate_tokens(text) <= max_tokens:
                 break
     if estimate_tokens(text) > max_tokens:
         zero_windows = _merge_windows(entries, 0)
         payload = build_payload(zero_windows, min(3, len(zero_windows)), 2, False)
+        text = _json_text(payload)
+    if estimate_tokens(text) > max_tokens:
         text = _serialize(payload, max_tokens)
     if estimate_tokens(text) > max_tokens and payload["slices"]:
         while payload["slices"] and estimate_tokens(text) > max_tokens:

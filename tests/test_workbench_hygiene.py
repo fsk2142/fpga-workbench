@@ -831,6 +831,96 @@ class WorkbenchHygieneTest(unittest.TestCase):
             txt = (check_dir / rule_file).read_text(encoding="utf-8")
             self.assertNotIn("// WAIVE[", txt, rule_file)
 
+    def test_v042_path_slicer_d6_status_board_xdc_and_p2_fixes(self):
+        scripts_dir = str(PLUGIN / "skills/fpga-rtl-rules/scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import workbench_clean
+        import workbench_ooc_gate
+        import workbench_path_slicer
+        import workbench_status
+
+        # 1) path_slicer progressive trimming never corrupts file/ref/pattern_hint/net metadata
+        sv_file = self.root / "very_long_subsystem_directory_name/rtl/long_datapath_module_name.sv"
+        sv_file.parent.mkdir(parents=True, exist_ok=True)
+        sv_file.write_text("\n".join(f"assign sig_{i} = a_{i} + b_{i} + c_{i} + d_{i};" for i in range(1, 60)), encoding="utf-8")
+        tsv = self.root / "crit_paths.tsv"
+        tsv.write_text(
+            "FILE\tLINE\tSLACK\tLOGIC_LEVELS\tLOGIC_PCT\n"
+            f"{sv_file.as_posix()}\t20\t-0.500\t16\t62.0\n"
+            f"{sv_file.as_posix()}\t45\t-0.300\t14\t58.0\n",
+            encoding="utf-8",
+        )
+        sliced = workbench_path_slicer.build_crit_slice(tsv, max_tokens=200)
+        self.assertTrue(sliced["slices"])
+        for sl in sliced["slices"]:
+            self.assertEqual(sl["file"], sv_file.resolve().as_posix())
+            self.assertTrue(sl["ref"].startswith(sv_file.resolve().as_posix() + ":"))
+
+        # 2) doctor D6 + status evidence: sync-lint alone must NOT make stale verif.md/synth.md green,
+        #    and prose containing "未运行" in section 5 must NOT mark PASS doc as not_run
+        sub = self.root / "v042_fresh_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli("new", "--kind", "module", "--subsystem", str(sub), "--name", "m_fresh", "--clock", "i_clk=8").returncode,
+            0,
+        )
+        mod = sub / "m_fresh"
+        old_hash = "deadbeef1234"
+        (mod / "verif/verif.md").write_text(
+            f"# m_fresh — 验证报告\n\n- **结论**：PASS ｜ **日期**：2026-12-30 ｜ **工具**：QuestaSim ｜ `rtl_sha256: {old_hash}`\n\n"
+            "## 1. 复现命令\n\n## 2. 仿真结果\n\n## 3. 覆盖率汇总\n\n## 4. 关键验证场景\n\n"
+            "## 5. 验证边界与未覆盖项\n\n- 板级联调尚未运行。\n",
+            encoding="utf-8",
+        )
+        (mod / "synth/synth.md").write_text(
+            f"# m_fresh — 综合报告\n\n- **结论**：PASS ｜ **日期**：2026-12-30 ｜ **工具**：Vivado ｜ `rtl_sha256: {old_hash}`\n"
+            "- **器件**：`xc7a100tfgg484-2`\n\n## 1. 复现命令\n\n## 2. 资源与时序汇总\n\n## 3. CDC 与告警说明\n\n## 4. 阶段限制\n",
+            encoding="utf-8",
+        )
+        # Refresh ONLY spec/lint.md
+        self.assertEqual(self.run_cli("doc", "sync-lint", str(mod)).returncode, 0)
+        ev = workbench_status.evidence(mod, "verif", "verif.md", {".rpt", ".log"}, 0)
+        self.assertEqual(ev["status"], "documented")
+        doc_issues = json.loads(self.run_cli("doctor", str(mod), "--skip-core", "--json").stdout)["issues"]
+        d6_paths = [i["path"] for i in doc_issues if i["code"] == "D6"]
+        self.assertTrue(any("verif/verif.md" in p for p in d6_paths), doc_issues)
+        self.assertTrue(any("synth/synth.md" in p for p in d6_paths), doc_issues)
+
+        # 3) board XDC multiline set_input_delay missing -min AND {[get_pins ...]} TIMING-42
+        self.assertEqual(
+            self.run_cli("new", "--kind", "board", "--subsystem", str(sub), "--name", "b_xdc_prj").returncode,
+            0,
+        )
+        bdir = sub / "b_xdc_prj"
+        bxdc = bdir / "xdc/b_xdc_prj.xdc"
+        bxdc.parent.mkdir(parents=True, exist_ok=True)
+        bxdc.write_text(
+            "create_clock -name clk_a -period 8.0 [get_ports i_clk_a]\n"
+            "create_clock -name clk_b -period 5.0 [get_ports i_clk_b]\n"
+            "set_input_delay -clock [get_clocks clk_a] -max 1.0 {\n"
+            "  [get_ports i_din]\n"
+            "}\n"
+            "set_max_delay -datapath_only 4.0 -from {[get_pins u_a/Q]} -to [get_cells u_b]\n",
+            encoding="utf-8",
+        )
+        b_issues = json.loads(self.run_cli("doctor", str(bdir), "--skip-core", "--json").stdout)["issues"]
+        self.assertTrue(any(i["code"] == "D4" and "缺少 -min" in i["message"] for i in b_issues), b_issues)
+        self.assertTrue(any(i["code"] == "D4" and "TIMING-42" in i["message"] for i in b_issues), b_issues)
+
+        # 4) P2: .wdb in clean REMOVABLE_EXTENSIONS & rda_logic_levels range keys in workbench_ooc_gate
+        self.assertIn(".wdb", workbench_clean.REMOVABLE_EXTENSIONS)
+        rdir = self.root / "ooc_rda_rng"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "rda_logic_levels.json").write_text(json.dumps({"levels": {"10-12": 3, "13-15": 0}}), encoding="utf-8")
+        res_ooc = workbench_ooc_gate.evaluate_module_ooc(
+            reports_dir=rdir,
+            manifest={"part": "xcku5p-ffvb676-2-i", "clocks": {"i_clk": 5.0}},
+            timing={"wns": "1.200", "levels": "-"},
+            util={},
+        )
+        self.assertEqual(res_ooc["timing"]["logic_levels"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()

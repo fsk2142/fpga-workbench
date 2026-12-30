@@ -466,7 +466,12 @@ def main(argv=None) -> int:
         for check in evaluation["checks"]:
             mark = "WAIVED" if check["waived"] else ("PASS" if check["pass"] else "FAIL")
             cov = "-" if check["coverage"] is None else f"{float(check['coverage']):.2f}%"
-            print(f"  [{mark}] {check['metric']}: {cov} (min {check['threshold']:.2f}%)")
+            extra = ""
+            if check.get("waiver_reason"):
+                extra += f" | reason: {check['waiver_reason']}"
+            if check.get("waiver_rejected"):
+                extra += f" | REJECTED: {check['waiver_rejected']}"
+            print(f"  [{mark}] {check['metric']}: {cov} (min {check['threshold']:.2f}%){extra}")
     if evaluation["verdict"] == "FAIL":
         return 1
     return 0

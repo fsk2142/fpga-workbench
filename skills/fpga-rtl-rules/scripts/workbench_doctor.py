@@ -473,7 +473,7 @@ def _extract_delay_target(tokens: list[str]) -> str:
         if tok.startswith("-"):
             idx += 1
             continue
-        if tok.startswith("[") and re.search(r"\bget_[A-Za-z0-9_]+\b", tok):
+        if tok.startswith(("[", "{")) and re.search(r"\bget_[A-Za-z0-9_]+\b", tok):
             return _normalize_xdc_expr(tok)
         idx += 1
     return ""
@@ -622,7 +622,7 @@ def _audit_xdc_max_delay_datapath(active: str, rel_xdc: str, scope_label: str, i
             if not warned_pin_seg:
                 for idx, tok in enumerate(tokens[1:], start=1):
                     if tok in ("-from", "-rise_from", "-fall_from") and idx + 1 < len(tokens):
-                        if re.match(r"^[\[{]?\s*get_pins\b", tokens[idx + 1].strip()):
+                        if re.match(r"^[\[{\s]*get_pins\b", tokens[idx + 1].strip()):
                             warned_pin_seg = True
                             _add_issue(
                                 issues,
@@ -857,7 +857,7 @@ def _check_board_xdc_audit(board_dir: Path, root: Path, issues):
         )
         _audit_xdc_max_delay_datapath(active, rel_xdc, "板级", board_clk_cnt >= 2, issues)
         delay_groups = {}
-        for line in active.splitlines():
+        for line in _iter_tcl_commands(active):
             tokens = _split_tcl_tokens(line)
             if not tokens:
                 continue
@@ -1299,8 +1299,8 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
     # D6: Evidence freshness via RTL SHA256 (+ optional deps_sha256 when manifest.deps resolves to RTL)
     lint_md = spec_dir / "lint.md"
     expected_deps_hash = compute_deps_rtl_sha256(mod_dir, manifest, short=True)
-    if lint_md.is_file() and rtl_dir.is_dir():
-        expected_hash = compute_rtl_sha256(rtl_dir, short=True)
+    expected_hash = compute_rtl_sha256(rtl_dir, short=True) if rtl_dir.is_dir() else None
+    if lint_md.is_file() and expected_hash is not None:
         lint_text = lint_md.read_text(encoding="utf-8-sig", errors="replace")
         m_hash = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", lint_text)
         if not m_hash:
@@ -1331,12 +1331,23 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                     _join_rel(rel_mod, "spec/lint.md"),
                     f"依赖包/上游模块 RTL 已变更（当前 deps_sha256 {expected_deps_hash} != 记录 {m_deps.group(1)[:12]}），上游验证/综合证据可能过期。",
                 )
-    if expected_deps_hash:
-        for rel_doc_sub in ("verif/verif.md", "synth/synth.md"):
-            doc_file = mod_dir / rel_doc_sub
-            if not doc_file.is_file():
-                continue
-            doc_txt = doc_file.read_text(encoding="utf-8-sig", errors="replace")
+    for rel_doc_sub in ("verif/verif.md", "synth/synth.md"):
+        doc_file = mod_dir / rel_doc_sub
+        if not doc_file.is_file():
+            continue
+        doc_txt = doc_file.read_text(encoding="utf-8-sig", errors="replace")
+        is_not_run = bool(re.search(r"\*\*结论\*\*：\s*未运行\b", doc_txt))
+        if expected_hash is not None and not is_not_run:
+            m_doc_hash = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", doc_txt)
+            if m_doc_hash and m_doc_hash.group(1)[:12].lower() != expected_hash.lower():
+                _add_issue(
+                    issues,
+                    "D6",
+                    "WARN",
+                    _join_rel(rel_mod, rel_doc_sub),
+                    f"RTL 已变更（当前 {expected_hash} != 记录 {m_doc_hash.group(1)[:12]}），{rel_doc_sub} 证据可能过期。",
+                )
+        if expected_deps_hash and not is_not_run:
             m_deps = re.search(r"deps_sha256:\s*([0-9a-fA-F]{12,64})", doc_txt)
             if m_deps and m_deps.group(1)[:12].lower() != expected_deps_hash.lower():
                 _add_issue(

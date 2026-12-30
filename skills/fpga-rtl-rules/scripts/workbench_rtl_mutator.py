@@ -1077,7 +1077,8 @@ def _render_text(report: dict, dry_run: bool) -> None:
         f"[RTL 变异抽检] 基线={'PASS' if report['baseline_passed'] else 'FAIL'} "
         f"候选={report['total_candidates']} 抽样={report['selected_count']} "
         f"KILLED={report['killed']} SURVIVED={report['survived']} "
-        f"TIMEOUT={report['timeout']} 杀伤率={report['kill_rate']:.3f} "
+        f"TIMEOUT={report['timeout']} COMPILE_ERROR={report.get('compile_error', 0)} "
+        f"杀伤率={report['kill_rate']:.3f} "
         f"关键杀伤率={critical_text}"
     )
     for item in report["mutants"]:

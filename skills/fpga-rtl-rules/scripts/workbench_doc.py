@@ -1127,9 +1127,14 @@ def cmd_update_verif(args) -> int:
         for check in cov_eval.get("checks", []):
             mark = "WAIVED" if check.get("waived") else ("PASS" if check.get("pass") else "FAIL")
             cov_val = "-" if check.get("coverage") is None else f"{float(check['coverage']):.2f}%"
+            suffix = ""
+            if check.get("waiver_reason"):
+                label = "豁免理由" if check.get("waived") else "降阈理由"
+                suffix += f" ｜ {label}：{check['waiver_reason']}"
+            if check.get("waiver_rejected"):
+                suffix += f" ｜ 豁免被拒：{check['waiver_rejected']}"
             cov_lines.append(
-                f"  - [{mark}] {check['metric']}：{cov_val}（阈值 {float(check['threshold']):.2f}%）"
-                + (f" ｜ 豁免理由：{check['waiver_reason']}" if check.get("waived") and check.get("waiver_reason") else "")
+                f"  - [{mark}] {check['metric']}：{cov_val}（阈值 {float(check['threshold']):.2f}%）{suffix}"
             )
         for failure in cov_eval.get("failures", []):
             cov_lines.append(f"  - 失败原因：{failure}")

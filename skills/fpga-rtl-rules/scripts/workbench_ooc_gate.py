@@ -897,6 +897,13 @@ def evaluate_module_ooc(
                                             max_lvl = max(max_lvl, int(k.strip()))
                                     except (TypeError, ValueError):
                                         pass
+                                elif isinstance(k, str) and re.fullmatch(r"(\d+)\s*-\s*(\d+)", k.strip()):
+                                    m_rng = re.fullmatch(r"(\d+)\s*-\s*(\d+)", k.strip())
+                                    try:
+                                        if m_rng and int(v) > 0:
+                                            max_lvl = max(max_lvl, int(m_rng.group(2)))
+                                    except (TypeError, ValueError):
+                                        pass
                                 else:
                                     scan(v)
                         elif isinstance(obj, list):

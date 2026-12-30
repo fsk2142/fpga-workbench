@@ -3620,6 +3620,67 @@ endmodule
         self.assertEqual(rc, 1, rep)
         self.assertTrue(self.find_rule(rep, "M18"), rep["findings"])
 
+    def test_v042_range_select_lhs_and_per_module_rule_isolation(self):
+        # 1) RangeSelectExpression LHS triggers M08 and M18 (previously returned [])
+        mod_rng_m08 = self.make_module(
+            "v042_rng_m08",
+            """module top(input logic i_clk, input logic i_rst_n, input logic [15:0] i_a, input logic [15:0] i_b, output logic [31:0] o_p);
+    always_ff @(posedge i_clk or negedge i_rst_n) begin
+        if (!i_rst_n) o_p[31:0] <= '0;
+        else          o_p[31:0] <= i_a * i_b;
+    end
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+        )
+        rc, rep = run_semantic(self.base, mod_rng_m08, "--rules", "M08")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M08"), rep["findings"])
+
+        mod_rng_m18 = self.make_module(
+            "v042_rng_m18",
+            """module top(input logic i_clk_a, input logic i_clk_b, input logic [3:0] i_d, output logic [3:0] o_q);
+    logic [3:0] src_r;
+    always_ff @(posedge i_clk_a) src_r[3:0] <= i_d[3:0];
+    always_ff @(posedge i_clk_b) o_q[3:0]   <= src_r[3:0];
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_rng_m18, "--rules", "M18")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M18"), rep["findings"])
+
+        # 2) Subsystem run: module A's manifest.semantic.rules=["M01"] must NOT silence M08 in module B
+        sub = self.base / "v042_sub_iso"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / ".fpga-workbench.json").write_text(json.dumps({"kind": "subsystem", "part": "xcku5p-ffvb676-2-i"}), encoding="utf-8")
+        for mname, extra, body in (
+            (
+                "mod_a",
+                {"semantic": {"rules": ["M01"]}},
+                "module mod_a(input logic i_clk, input logic i_d, output logic o_q);\n  always_ff @(posedge i_clk) o_q <= i_d;\nendmodule\n",
+            ),
+            (
+                "mod_b",
+                {},
+                "module mod_b(input logic i_clk, input logic i_rst_n, input logic [15:0] i_a, input logic [15:0] i_b, output logic [31:0] o_p);\n"
+                "  always_ff @(posedge i_clk or negedge i_rst_n) begin\n"
+                "    if (!i_rst_n) o_p <= '0;\n"
+                "    else          o_p <= i_a * i_b;\n"
+                "  end\n"
+                "endmodule\n",
+            ),
+        ):
+            mdir = sub / mname
+            (mdir / "rtl").mkdir(parents=True, exist_ok=True)
+            manifest = {"kind": "module", "top": mname, "part": "xcku5p-ffvb676-2-i", "clocks": {"i_clk": 5.0}, **extra}
+            (mdir / ".fpga-workbench.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (mdir / f"rtl/{mname}.sv").write_text(body, encoding="utf-8")
+        rc_sub, rep_sub = run_semantic(sub, sub)
+        self.assertEqual(rc_sub, 1, rep_sub)
+        self.assertTrue(self.find_rule(rep_sub, "M08"), rep_sub["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

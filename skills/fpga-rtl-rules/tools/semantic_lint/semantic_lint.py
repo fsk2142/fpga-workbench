@@ -261,17 +261,22 @@ def _parse_rules_filter(raw):
     return selected or None
 
 
+def _resolve_closure_rules(closure):
+    manifest = getattr(closure, "manifest", None)
+    if not isinstance(manifest, dict):
+        return None
+    semantic = manifest.get("semantic")
+    if isinstance(semantic, dict) and semantic.get("rules") is not None:
+        return _parse_rules_filter(semantic.get("rules"))
+    return None
+
+
 def _resolve_rules_filter(args, closures):
     raw = getattr(args, "rules", None)
     if raw is not None:
         return _parse_rules_filter(raw)
-    for closure in closures or []:
-        manifest = getattr(closure, "manifest", None)
-        if not isinstance(manifest, dict):
-            continue
-        semantic = manifest.get("semantic")
-        if isinstance(semantic, dict) and semantic.get("rules") is not None:
-            return _parse_rules_filter(semantic.get("rules"))
+    if closures and len(closures) == 1:
+        return _resolve_closure_rules(closures[0])
     return None
 
 
@@ -553,13 +558,17 @@ def _build_report(closures, args, root: Path, simulate_unavailable=False) -> dic
     unavailable_reason = None
     seen_findings = set()
     try:
-        active_rules = _resolve_rules_filter(args, closures)
+        cli_rules = _parse_rules_filter(getattr(args, "rules", None))
+        per_closure_rules = [
+            cli_rules if cli_rules is not None else _resolve_closure_rules(closure)
+            for closure in closures
+        ]
     except ValueError as exc:
         return _assemble_report(
             [], [str(exc)], [], [], availability, root, closures, status_override="unresolved"
         )
 
-    for closure in closures:
+    for closure, active_rules in zip(closures, per_closure_rules):
         result = slang_driver.analyze_closure(
             closure,
             part_override=args.part,

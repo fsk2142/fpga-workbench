@@ -32,7 +32,7 @@ REMOVABLE_FILES = {
     "modelsim_work.ini", "transcript", "vsim.wlf",
 }
 
-REMOVABLE_EXTENSIONS = {".log", ".jou", ".ucdb", ".wlf", ".pb", ".dmp", ".qdb", ".qtl", ".qpg"}
+REMOVABLE_EXTENSIONS = {".log", ".jou", ".ucdb", ".wlf", ".wdb", ".pb", ".dmp", ".qdb", ".qtl", ".qpg"}
 
 
 def _is_rebuildable_vivado_prj_dir(path: Path) -> bool:

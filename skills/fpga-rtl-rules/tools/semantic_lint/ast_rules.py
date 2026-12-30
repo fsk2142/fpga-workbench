@@ -308,6 +308,10 @@ class AstRuleRunner:
                 add_symbol(getattr(node, "symbol", None))
             elif isinstance(node, A.ElementSelectExpression):
                 walk(getattr(node, "value", None))
+            elif isinstance(node, A.RangeSelectExpression):
+                walk(getattr(node, "value", None))
+            elif isinstance(node, A.ConversionExpression):
+                walk(getattr(node, "operand", None))
             elif isinstance(node, A.ConcatenationExpression):
                 for operand in getattr(node, "operands", []) or []:
                     walk(operand)

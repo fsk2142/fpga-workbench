@@ -63,7 +63,11 @@ def evidence(module, directory, document, extensions, latest_rtl):
     if doc.is_file() and not linked(doc):
         result["path"] = f"{directory}/{document}"
         contents = doc.read_text(encoding="utf-8-sig", errors="replace")
-        result["status"] = "not_run" if "未运行" in contents else "documented"
+        is_not_run = (
+            bool(re.search(r"\*\*结论\*\*：\s*未运行\b", contents))
+            or contents.strip().rstrip("。.") == "未运行"
+        )
+        result["status"] = "not_run" if is_not_run else "documented"
     candidates = [folder]
     reports = folder / "reports"
     if reports.is_dir() and not linked(reports):
@@ -74,7 +78,7 @@ def evidence(module, directory, document, extensions, latest_rtl):
     )
     if artifacts:
         result["artifacts"] = [p.relative_to(module).as_posix() for p in artifacts]
-        if _has_matching_sha256(module, ("spec/lint.md", f"{directory}/{document}")):
+        if _has_matching_sha256(module, (f"{directory}/{document}",)):
             result["status"] = "evidence_present"
         else:
             result["status"] = ("possibly_stale" if max(p.stat().st_mtime_ns for p in artifacts) < latest_rtl

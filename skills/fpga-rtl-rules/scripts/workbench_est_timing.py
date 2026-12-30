@@ -714,7 +714,8 @@ def build_yosys_script(
     bb_sel = (
         r"t:\xpm_* t:MMCME* t:PLLE* t:BUFG* t:IBUF* t:OBUF* t:IOBUF* "
         r"t:IDDR* t:ODDR* t:IDELAY* t:ODELAY* t:ISERDES* t:OSERDES* t:DSP48* "
-        r"t:DSP58 t:RX_BITSLICE t:TX_BITSLICE t:BITSLICE_CONTROL t:GTYE4_*"
+        r"t:DSP58 t:RX_BITSLICE t:TX_BITSLICE t:BITSLICE_CONTROL t:GTYE4_* "
+        r"t:GTHE4_* t:GTXE2_* t:IBUFDS_GTE* t:STARTUPE* t:ICAPE* t:USR_ACCESSE2"
     )
     del_seq = (
         r"delete t:$dff t:$dffe t:$sdff t:$sdffe t:$adff t:$adffe t:$dffsr t:$dffsre t:$mem* t:DSP*"
