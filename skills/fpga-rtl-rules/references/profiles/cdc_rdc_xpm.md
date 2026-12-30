@@ -9,6 +9,8 @@
 - 7 系列无 `BUFGCE_DIV`：局部整数分频用 `BUFR` 或共用同 MMCM 的多路 `BUFG`，禁止对同步分频时钟误设异步时钟组（防 `TIMING-47`）。
 - 无毛刺动态时钟切换：必须使用 `BUFGMUX`/`BUFGCTRL` 并配套 `set_clock_groups -physically_exclusive`（UG903 说明与 `-logically_exclusive` 等效）。
 - 整域低功耗关闭：在源头通过 `BUFGCE` 时钟使能端（或在 ASIC/可测性子系统中经专用 ICG 单元并接入扫描旁路使能 `scan_en`）关断，优于向海量触发器广播 CE 信号（AMD CLK-3/CLK-5）；禁止在业务 RTL `assign` 或 `always_comb` 中用组合逻辑门控/反相时钟（`V32a`）。
+- 高速 SerDes（GTH/GTY）用户时钟 `txusrclk2`/`rxusrclk2` 与随路相机/PHY 接收时钟在链路失锁或热插拔时会停振或跳频：**严禁**挂作业务主时钟或 AXI-Lite 控制面时钟（防止拔插光模块拖死整片 CSR 总线），必须在 MAC/PCS 边缘第一时间经异步 FIFO 切回本地自由运行晶振时钟域，且这类可能停钟域的本地复位须用异步断言/同步释放。
+- **多低速异步外设时钟收敛**：当外部存在多路低速外设时钟（如 SPI、I2C、低速串口/触发，频率 `<=` 主时钟的 1/8–1/10）时，严禁为每路外设单独分配 BUFG 与独立时钟域；统一在高速主时钟域下对低速时钟与数据同步做 2FF 过采样（`ASYNC_REG = "TRUE"`），通过边沿检测生成单拍 `CE` 使能采样数据，并确保时钟与数据支路同步拍数一致。
 - 同一模块对同一复位信号统一同步或异步复位（`V35a`），同一 `always_ff` 禁止挂接多个异步置位/复位事件（`V35b`），复位低/高有效后缀与敏感沿及条件极性须保持一致（`V35c`）。
 
 | 资源/场景 | 推荐实现 | 禁止做法 |
@@ -17,6 +19,7 @@
 | 7 系列分频 | `BUFR` 或同 MMCM 多路 `BUFG` | 误用 `set_clock_groups -asynchronous` |
 | 动态切换时钟 | `BUFGMUX`/`BUFGCTRL` + 互斥时钟组 | 组合逻辑门控时钟（`V32a`） |
 | 域级低功耗 | 源头 `BUFGCE` CE 关断 | 向全片触发器广播 CE |
+| 多路低速外设时钟（`<= 1/8` 主频） | 主时钟域 2FF 过采样 + 边沿 `CE` | 每路外设单独占 BUFG 与异步时钟域 |
 
 ## 2. 系统级 RDC 三道防线
 
@@ -24,25 +27,21 @@
 
 | 防线 | 工程解法 | 关键约束 |
 | --- | --- | --- |
-| 异步复位同步释放 + 复位顺序编排 | 外部异步复位经 `xpm_cdc_async_rst` 或 2 级 `ASYNC_REG` 同步释放链转为各域同步释放复位；根除 Recovery/Removal 违例 | 业务模块软件局部软复位默认设计为同步复位；硬核强制局部异步复位时按“先下游/消费者进复位、后上游/生产者进复位；先上游撤复位、后下游撤复位”编排 |
+| 异步复位同步释放 + 复位顺序编排 | 外部异步复位经 `xpm_cdc_async_rst` 或 2 级 `ASYNC_REG` 同步释放链转为各域同步释放复位；根除 Recovery/Removal 违例 | 业务模块软件局部软复位默认同步复位（可能停钟域例外，走异步断言同步释放）；流式通路按统一顺序编排：**停上游/加隔离 → 排空管道 → 先下游后上游进复位 → 等 `locked` 与 GSR 延展 → 先基础设施/下游释放就绪 → 撤隔离并放行上游**（与 P11 一致） |
 | 同频域隔离门控（Isolation Gating） | 上游子域 A 可独立复位而下游子域 B 持续运行时，在域 B 入口用隶属域 B 自身时钟复位域的寄存级 `iso_en_b` 门控来自域 A 的有效/握手信号 | 断言域 A 复位前先拉低 `iso_en_b` 并保持至少 2 拍 |
 | 跨频单侧复位防 Toggle 假事件 | 首选单侧软复位不复位跨域 Toggle 寄存器本身，仅复位事件触发使能，Toggle 寄存器依赖上电 INIT = `1'b0` 保持电平静默 | 若协议强制清空两端状态，将 RX 复位电平同步至 TX 域作为边沿检测器的同步屏蔽门控，且源端复位脉宽 ≥3 个目标时钟周期 |
 
 ```systemverilog
-// 跨频单侧复位 Toggle 保护：复位时也锁存同步电平，避免释放首拍误发脉冲
+// DATA: 跨频单侧复位 Toggle 保护：无复位持续锁存同步电平，避免复位释放首拍因电平差误发脉冲
 always_ff @(posedge i_tx_clk) begin
-    if (!i_tx_rst_n) begin
-        tgl_prev <= tgl_sync;
-    end else begin
-        tgl_prev <= tgl_sync;
-    end
+    tgl_prev <= tgl_sync;
 end
-// 事件脉冲单独成块（V9）：对端复位期间屏蔽，正常期按同步电平边沿产生单拍脉冲
+// CTRL: 事件脉冲独立带复位成块（V9）：对端复位期间屏蔽，正常期按同步电平边沿产生单拍脉冲
 always_ff @(posedge i_tx_clk) begin
     if (!i_tx_rst_n) begin
         o_evt_pulse <= 1'b0;
     end else if (rst_sync_from_rx) begin
-        o_evt_pulse <= 1'b0;   // 对端复位期间屏蔽假事件脉冲
+        o_evt_pulse <= 1'b0;
     end else begin
         o_evt_pulse <= tgl_sync ^ tgl_prev;
     end

@@ -58,6 +58,13 @@ endmodule
 - 按 `.fpga-workbench.json` 的 `part` 前缀切换规则口径：显式 Versal 前缀白名单 `("xcvc", "xcvm", "xcvp", "xcvh", "xcve", "xcvr", "xcvs", "xqvc", "xqvm", "xqvp", "xqvh", "xqve", "xqvr", "xqvs")` 视为 Versal（Virtex UltraScale+ `xcvu*`、Zynq/Kintex/Automotive UltraScale+ `xczu*`/`xcku*`/`xcau*` 均不计入），放行全链统一异步复位，仅拦截混用复位与 Set。
 - OOC 门禁按器件族切换 Cell/Net 诊断阈值，Versal 额外审阅 NoC QoS 报告。
 
+### 2.1 UltraScale+ SSI 多 SLR（如 XCVU5P）物理收敛实操清单（UG949 2026.2）
+
+- **软 Pblock 优先锁单 SLR**：为大子系统按 `CLOCKREGION` 划定单 SLR Pblock 时，优先设置 `set_property IS_SOFT TRUE [get_pblocks <pb>]`，允许布局器在拥塞临界时做局部弹性借位，避免硬 Pblock 边界引发布线爆炸。
+- **保障 Laguna `TX_REG` / `RX_REG` 吸收**：跨 SLR 端点（SLL 发射/接收寄存器）严禁接入复杂组合 CE、多路同步置复位或高扇出分支（扇出应为 1，仅连 SLL 通道），否则工具无法吸收进专用 Laguna 寄存器而多出 0.5–1.0 ns 额外绕线。
+- **跨 SLR 流水链禁吸 SRL**：跨 SLR 的 2–3 级纯打拍链必须加 `(* shreg_extract = "no" *)`，防止综合器将其折叠成单个 SRL 导致无法跨越 SLR 边界分散布局。
+- **实现后量化核查 SLL 吸收率**：布局/布线后执行 `report_slr_crossing`（2026.1+ 支持 `-hierarchical_depth`）与 `report_design_analysis -slr_crossing`，核实关键跨 SLR 路径均命中 Laguna `TX_REG -> RX_REG` 且单拍无冗余组合逻辑。
+
 ## 3. 禁区与反例
 
 - 禁止把 `.sv` 模块直接作为 IPI RTL Module Reference 顶层，也不得用 VHDL-2008 顶层端口。

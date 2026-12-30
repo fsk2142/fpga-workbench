@@ -47,6 +47,11 @@ if {[catch {
     }
     vsim -modelsimini $ini -onfinish stop {*}$opts work.$top
     run -all
+    set assert_fails 0
+    catch {set assert_fails [assertion count -fails -r /]}
+    if {[string is integer -strict $assert_fails] && $assert_fails > 0} {
+        error "SVA assertion failures detected ($assert_fails): $top"
+    }
     if {$1 eq "coverage"} { coverage save coverage.ucdb }
     quit -code 0 -f
 } msg]} {

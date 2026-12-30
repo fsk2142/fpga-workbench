@@ -23,11 +23,13 @@ _RESET_NAME_RE = re.compile(rf"^(?:[a-z0-9]+_)*{_RESET_WORD}$")
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _DISTRIBUTED_RE = re.compile(r'ram_style\s*=\s*["\']distributed["\']', re.I)
 
-_COMPARE_OPS = {
+_REL_COMPARE_OPS = {
     "LessThan",
     "LessThanEqual",
     "GreaterThan",
     "GreaterThanEqual",
+}
+_COMPARE_OPS = _REL_COMPARE_OPS | {
     "Equality",
     "Inequality",
 }
@@ -246,61 +248,119 @@ def _async_reset_symbol_of(runner, pb):
     return None
 
 
-def rule_m21(runner):
-    for body_nodes in runner.body_nodes.values():
-        always_ffs = [
-            n for n in body_nodes
-            if _type_name(n) == "ProceduralBlockSymbol"
-            and str(getattr(n, "procedureKind", "")).split(".")[-1] == "AlwaysFF"
-        ]
-        if not always_ffs:
-            continue
-        continuous = [
-            n for n in body_nodes if _type_name(n) == "ContinuousAssignSymbol"
-        ]
-        comb_procs = []
-        for n in body_nodes:
-            if _type_name(n) != "ProceduralBlockSymbol":
-                continue
+def _collect_comb_drivers_for_m21(runner, body_nodes):
+    """Build sym_key -> list[(rhs_expr, loc, is_conditional)] for multi-hop M21 tracing."""
+    drivers: dict[object, list[tuple[object, object, bool]]] = {}
+
+    def walk_comb(node, in_cond: bool, owner):
+        if node is None:
+            return
+        tname = _type_name(node)
+        if tname == "AssignmentExpression":
+            lhs_syms = runner._lhs_symbols(getattr(node, "left", None))
+            rhs = getattr(node, "right", None)
+            loc = runner._node_location(node) or runner._node_location(owner)
+            for sym in lhs_syms:
+                drivers.setdefault(runner._symbol_key(sym), []).append((rhs, loc, in_cond))
+            return
+        if tname == "ExpressionStatement":
+            walk_comb(getattr(node, "expr", None), in_cond, owner)
+            return
+        if tname == "BlockStatement":
+            for child in runner._block_children(node):
+                walk_comb(child, in_cond, owner)
+            return
+        if tname == "ConditionalStatement":
+            walk_comb(getattr(node, "ifTrue", None), True, owner)
+            walk_comb(getattr(node, "ifFalse", None), True, owner)
+            return
+        if tname == "CaseStatement":
+            for item in (getattr(node, "items", []) or []):
+                walk_comb(getattr(item, "stmt", None), True, owner)
+            walk_comb(getattr(node, "defaultCase", None), True, owner)
+            return
+        body = getattr(node, "body", None)
+        if body is not None:
+            walk_comb(body, in_cond, owner)
+
+    for n in body_nodes:
+        tname = _type_name(n)
+        if tname == "ContinuousAssignSymbol":
+            assign = getattr(n, "assignment", None)
+            if assign is not None:
+                lhs_syms = runner._lhs_symbols(getattr(assign, "left", None))
+                rhs = getattr(assign, "right", None)
+                loc = runner._node_location(assign) or runner._node_location(n)
+                for sym in lhs_syms:
+                    drivers.setdefault(runner._symbol_key(sym), []).append((rhs, loc, False))
+        elif tname == "ProceduralBlockSymbol":
             try:
                 if runner._is_combinational_proc(n):
-                    comb_procs.append(n)
+                    walk_comb(getattr(n, "body", None), False, n)
             except Exception:
                 continue
+    return drivers
 
-        for pb in always_ffs:
+
+def rule_m21(runner):
+    for body_nodes in runner.body_nodes.values():
+        seq_procs = [
+            n for n in body_nodes
+            if _type_name(n) == "ProceduralBlockSymbol"
+            and str(getattr(n, "procedureKind", "")).split(".")[-1] in ("AlwaysFF", "Always")
+        ]
+        if not seq_procs:
+            continue
+        comb_drivers = _collect_comb_drivers_for_m21(runner, body_nodes)
+        if not comb_drivers:
+            continue
+        # Registers driven by sequential blocks are glitch-free endpoints.
+        reg_keys = set()
+        for pb in seq_procs:
+            for sub in runner._block_nodes(pb):
+                if _type_name(sub) == "AssignmentExpression":
+                    for sym in runner._lhs_symbols(getattr(sub, "left", None)):
+                        reg_keys.add(runner._symbol_key(sym))
+
+        reported_keys = set()
+        for pb in seq_procs:
             reset_sym = _async_reset_symbol_of(runner, pb)
             if reset_sym is None:
                 continue
             reset_key = runner._symbol_key(reset_sym)
+            if reset_key in reported_keys:
+                continue
             reset_name = getattr(reset_sym, "name", "")
-            reported = False
-
-            def check_assignment(assign, owner):
-                nonlocal reported
-                if reported or assign is None:
-                    return
-                lhs_syms = runner._lhs_symbols(getattr(assign, "left", None))
-                if not any(runner._symbol_key(s) == reset_key for s in lhs_syms):
-                    return
-                rhs = getattr(assign, "right", None)
-                if not _rhs_is_combinational_complex(runner, rhs):
-                    return
-                reported = True
-                loc = runner._node_location(assign) or runner._node_location(owner)
+            # Multi-hop BFS through combinational drivers (max 8 hops)
+            queue = [(reset_key, None, 0)]
+            visited = set()
+            hit_loc = None
+            while queue and hit_loc is None:
+                cur_key, root_loc, depth = queue.pop(0)
+                if cur_key in visited or depth > 8:
+                    continue
+                visited.add(cur_key)
+                if cur_key in reg_keys:
+                    continue
+                for rhs, loc, is_cond in comb_drivers.get(cur_key, ()):
+                    eff_loc = root_loc or loc
+                    if is_cond or _rhs_is_combinational_complex(runner, rhs):
+                        hit_loc = eff_loc
+                        break
+                    for sym, _n in runner._all_named_symbols(rhs):
+                        if _type_name(sym) == "ParameterSymbol":
+                            continue
+                        nxt_key = runner._symbol_key(sym)
+                        if nxt_key not in visited and nxt_key in comb_drivers:
+                            queue.append((nxt_key, eff_loc, depth + 1))
+            if hit_loc is not None:
+                reported_keys.add(reset_key)
                 runner._add(
                     "M21",
-                    loc,
-                    f"异步复位信号 '{reset_name}' 由模块内组合表达式生成，毛刺可能误触发异步复位；"
+                    hit_loc,
+                    f"异步复位信号 '{reset_name}' 由模块内组合逻辑生成（含多跳组合驱动），毛刺可能误触发异步复位；"
                     "请保持异步复位直连输入端口或使用专用同步释放器。",
                 )
-
-            for ca in continuous:
-                check_assignment(getattr(ca, "assignment", None), ca)
-            for cp in comb_procs:
-                for sub in runner._block_nodes(cp):
-                    if _type_name(sub) == "AssignmentExpression":
-                        check_assignment(sub, cp)
 
 
 # ---- M23(b): AST tautological constant comparisons --------------------------
@@ -383,6 +443,42 @@ def _orig_bit_width(node) -> int:
     return int(getattr(getattr(core, "type", None), "bitWidth", 0) or 0)
 
 
+def _is_explicitly_extended(runner, node) -> bool:
+    """True when operand is already zero/sign-extended via concat (e.g. {1'b0, a}) or wider explicit cast."""
+    if node is None:
+        return False
+    # Explicit wider cast, e.g. 9'(a) where a is 8-bit
+    if _type_name(node) == "ConversionExpression":
+        outer_w = int(getattr(getattr(node, "type", None), "bitWidth", 0) or 0)
+        inner = _unwrap_conversion(node)
+        inner_w = int(getattr(getattr(inner, "type", None), "bitWidth", 0) or 0) if inner is not None else 0
+        if outer_w > inner_w > 0:
+            return True
+    core = _unwrap_conversion(node)
+    if core is None or _type_name(core) != "ConcatenationExpression":
+        return False
+    ops = list(getattr(core, "operands", []) or [])
+    if len(ops) < 2:
+        return False
+    head = ops[0]
+    head_val = _const_int(runner, head)
+    if head_val == 0:
+        return True
+    hcore = _unwrap_conversion(head)
+    if hcore is not None and _type_name(hcore) == "IntegerLiteral":
+        try:
+            val = getattr(hcore, "value", None)
+            if val is not None and int(val) == 0:
+                return True
+        except Exception:
+            if re.fullmatch(r"\d*'[bBoOdDhH]0+", str(getattr(hcore, "value", "")).strip()):
+                return True
+    # Sign extension {a[W-1], a} or {{K{a[W-1]}}, a}
+    if hcore is not None and _type_name(hcore) in ("ElementSelectExpression", "ReplicationExpression"):
+        return True
+    return False
+
+
 def _addsub_loss(runner, node) -> bool:
     if node is None or _type_name(node) != "BinaryExpression":
         return False
@@ -393,6 +489,12 @@ def _addsub_loss(runner, node) -> bool:
     left = getattr(node, "left", None)
     right = getattr(node, "right", None)
     if _const_int(runner, left) is not None and _const_int(runner, right) is not None:
+        return False
+    if _is_explicitly_extended(runner, left) and (
+        _is_explicitly_extended(runner, right) or _const_int(runner, right) is not None
+    ):
+        return False
+    if _is_explicitly_extended(runner, right) and _const_int(runner, left) is not None:
         return False
     width = int(getattr(getattr(node, "type", None), "bitWidth", 0) or 0)
     orig_lw = _orig_bit_width(left)
@@ -435,6 +537,28 @@ def rule_m24(runner):
                         loc,
                         "右移左操作数内的加法/减法按操作数最大位宽自定宽求值，进位被截断；"
                         "请先显式扩展位宽再做右移。",
+                    )
+            elif name == "BinaryExpression" and _op_name(node) in _REL_COMPARE_OPS:
+                for side in (getattr(node, "left", None), getattr(node, "right", None)):
+                    core = _unwrap_conversion(side)
+                    if not _addsub_loss(runner, core):
+                        continue
+                    # 仅对双非常量信号加减（如 (a + b) > thresh）发 review 提示，避开常见 cnt + 1 < DEPTH 误报
+                    c_left = getattr(core, "left", None)
+                    c_right = getattr(core, "right", None)
+                    if _const_int(runner, c_left) is not None or _const_int(runner, c_right) is not None:
+                        continue
+                    if id(core) in flagged:
+                        continue
+                    flagged.add(id(core))
+                    loc = runner._node_location(core) or runner._node_location(node)
+                    runner._add(
+                        "M24",
+                        loc,
+                        "大小比较操作数内的双信号加法/减法未扩展进位位，求和溢出时可能反转比较结果；"
+                        "建议显式扩 1 位（如 `{1'b0, a} + {1'b0, b} > {1'b0, thresh}`）后比较。",
+                        warning_level="info",
+                        status="review",
                     )
 
 

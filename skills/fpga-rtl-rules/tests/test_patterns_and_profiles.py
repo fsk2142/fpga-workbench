@@ -30,6 +30,9 @@ EXPECTED_PATTERNS = {
     "p17_io_debounce_obs.md",
     "p18_ddr_mig_axi4.md",
     "p19_serial_periph_io.md",
+    "p20_credit_elastic_pipe.md",
+    "p21_bram_raw_forward_epoch.md",
+    "p22_pcie_xdma_qdma_intf.md",
 }
 EXPECTED_PROFILES = {"cdc_rdc_xpm.md", "sys_ipi_ssi_versal.md"}
 ALLOWED_PROFILES = {"DATAPATH", "BUS_PROTO", "CTRL_FSM", "MEM_FIFO", "CDC_RDC", "SYS_INT"}

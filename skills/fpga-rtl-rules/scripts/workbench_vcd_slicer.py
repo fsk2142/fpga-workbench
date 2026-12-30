@@ -49,12 +49,16 @@ _REAL_ATTACHED_RE = re.compile(
 PRIORITY_ERROR = 0
 PRIORITY_STATE = 1
 PRIORITY_HANDSHAKE = 2
-PRIORITY_CLOCK_RESET = 3
+PRIORITY_RESET = 3
+PRIORITY_CLOCK_RESET = PRIORITY_RESET
 PRIORITY_OTHER = 4
+PRIORITY_CLOCK = 5
 
 _ERROR_RE = re.compile(r"err|fail|timeout|ovf|udf|stall|wdog", re.I)
 _STATE_RE = re.compile(r"state|fsm", re.I)
 _HANDSHAKE_RE = re.compile(r"valid|ready|last|sof|eol|fire", re.I)
+_RESET_RE = re.compile(r"(?:^|_)(?:rst|reset|arst|areset|srst|nrst)(?:_|$|n)", re.I)
+_CLK_RE = re.compile(r"(?:^|_)(?:a?clk|clock|sclk|pclk|rxc|txc)(?:_|$|\d)", re.I)
 _CLOCK_RESET_RE = re.compile(r"rst|clk", re.I)
 
 
@@ -86,6 +90,18 @@ def _apply_token_estimate(payload: dict) -> int:
     return int(payload["estimated_tokens"])
 
 
+def _is_pure_clock(name: str, leaf: str | None = None) -> bool:
+    target = str(leaf if leaf else name or "").lower()
+    if not _CLK_RE.search(target):
+        return False
+    return not (
+        _ERROR_RE.search(target)
+        or _STATE_RE.search(target)
+        or _HANDSHAKE_RE.search(target)
+        or _RESET_RE.search(target)
+    )
+
+
 def signal_priority(name: str, leaf: str | None = None) -> int:
     target = str(leaf if leaf else name or "").lower()
     if _ERROR_RE.search(target):
@@ -94,8 +110,10 @@ def signal_priority(name: str, leaf: str | None = None) -> int:
         return PRIORITY_STATE
     if _HANDSHAKE_RE.search(target):
         return PRIORITY_HANDSHAKE
-    if _CLOCK_RESET_RE.search(target):
-        return PRIORITY_CLOCK_RESET
+    if _RESET_RE.search(target):
+        return PRIORITY_RESET
+    if _CLK_RE.search(target):
+        return PRIORITY_CLOCK
     return PRIORITY_OTHER
 
 
@@ -120,7 +138,14 @@ def _match_pattern(pattern: str, full_name: str, leaf: str) -> bool:
     return False
 
 
-def _select_signals(declarations, patterns, max_signals: int, max_tokens: int):
+def _select_signals(
+    declarations,
+    patterns,
+    max_signals: int,
+    max_tokens: int,
+    *,
+    include_clk: bool = False,
+):
     """Return selected signal tuples ``(name, sym_id, priority)``."""
     unique = []
     seen = set()
@@ -140,7 +165,16 @@ def _select_signals(declarations, patterns, max_signals: int, max_tokens: int):
             )
         ]
     else:
-        indexed = list(enumerate(unique))
+        pool = unique
+        if not include_clk:
+            non_clk = [
+                entry
+                for entry in unique
+                if not _is_pure_clock(entry["name"], entry.get("leaf", _leaf_name(entry["name"])))
+            ]
+            if non_clk:
+                pool = non_clk
+        indexed = list(enumerate(pool))
         indexed.sort(
             key=lambda item: (
                 signal_priority(item[1]["name"], item[1].get("leaf")),
@@ -229,6 +263,8 @@ def parse_vcd(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     signal_patterns=None,
     source_override: str | None = None,
+    include_clk: bool = False,
+    clk_period: int | None = None,
 ) -> dict:
     """Parse ``path`` and produce the sized, budgeted slicer payload."""
     path = Path(path)
@@ -271,7 +307,13 @@ def parse_vcd(
         selection_done = True
         if not declarations:
             raise VcdParseError(f"VCD 文件未包含任何 $var 信号声明：{path}")
-        chosen = _select_signals(declarations, patterns, max_signals, max_tokens)
+        chosen = _select_signals(
+            declarations,
+            patterns,
+            max_signals,
+            max_tokens,
+            include_clk=include_clk,
+        )
         selected_names = [entry["name"] for entry in chosen]
         for entry in chosen:
             selected_priority[entry["name"]] = signal_priority(
@@ -294,11 +336,16 @@ def parse_vcd(
         pending_changes = {}
         pending_prev = {}
 
-    def record_change(sym_id: str, value: str):
+    def record_change(sym_id: str, value: str, *, is_initial_dump: bool = False):
         nonlocal initial_frozen, initial_snapshot, pending_time
         finalize_selection()
         names = sym_to_selected.get(sym_id)
         if not names:
+            return
+        if is_initial_dump and current_time <= window_start and not initial_frozen:
+            for name in names:
+                state[name] = value
+                pre_state[name] = value
             return
         if current_time < window_start:
             for name in names:
@@ -336,14 +383,14 @@ def parse_vcd(
             raise VcdParseError(f"VCD {label}变更含非法 symbol ID：{sym!r}")
         return sym
 
-    def process_change_token(token: str):
+    def process_change_token(token: str, *, is_initial_dump: bool = False):
         if not token:
             return
         head = token[0]
         if head in "01xXzZ":
             if len(token) < 2:
                 raise VcdParseError(f"VCD 标量变更缺少 symbol ID：{token}")
-            record_change(token[1:], head.lower())
+            record_change(token[1:], head.lower(), is_initial_dump=is_initial_dump)
             return
         if head in "bB":
             stripped = token[1:]
@@ -359,7 +406,7 @@ def parse_vcd(
                     raise VcdParseError(f"VCD 向量变更含非法值：{token}")
             if not raw_bits or not _BIT_VALUE_RE.fullmatch(raw_bits):
                 raise VcdParseError(f"VCD 向量变更含非法值：{token}")
-            record_change(sym, _format_bits(raw_bits))
+            record_change(sym, _format_bits(raw_bits), is_initial_dump=is_initial_dump)
             return
         if head in "rR":
             stripped = token[1:]
@@ -375,7 +422,7 @@ def parse_vcd(
                     raise VcdParseError(f"VCD 实数变更含非法值：{token}")
             if not _REAL_VALUE_RE.fullmatch(raw_real):
                 raise VcdParseError(f"VCD 实数变更含非法值：{token}")
-            record_change(sym, raw_real)
+            record_change(sym, raw_real, is_initial_dump=is_initial_dump)
             return
         raise VcdParseError(f"无法识别的 VCD 值变更 token：{token}")
 
@@ -389,7 +436,7 @@ def parse_vcd(
             if collect is not None:
                 collect.append(tok)
 
-    def process_change_block():
+    def process_change_block(*, is_initial_dump: bool = False):
         while True:
             tok = next(tokens, None)
             if tok is None:
@@ -400,7 +447,7 @@ def parse_vcd(
                 # Nested dump directives are not expected; skip to their $end.
                 consume_until_end()
                 continue
-            process_change_token(tok)
+            process_change_token(tok, is_initial_dump=is_initial_dump)
 
     for token in tokens:
         if stopped:
@@ -442,7 +489,7 @@ def parse_vcd(
                     symbols.setdefault(sym_id, []).append(entry)
             elif directive in {"$dumpvars", "$dumpall", "$dumpon", "$dumpoff"}:
                 finalize_selection()
-                process_change_block()
+                process_change_block(is_initial_dump=directive in {"$dumpvars", "$dumpall"})
             elif directive == "$comment":
                 consume_until_end()
             elif directive == "$enddefinitions":
@@ -494,6 +541,8 @@ def parse_vcd(
         "truncated": False,
         "estimated_tokens": 0,
     }
+    if clk_period is not None and int(clk_period) > 0:
+        payload["clk_period"] = int(clk_period)
     return _fit_budget(
         payload,
         selected_priority,
@@ -653,7 +702,7 @@ def find_questa_tool(exe_name: str, questa_bin=None) -> Path | None:
     return None
 
 
-def _run_external(command: list[str], label: str) -> None:
+def _run_external(command: list[str], label: str) -> str:
     try:
         proc = subprocess.run(
             command,
@@ -670,6 +719,23 @@ def _run_external(command: list[str], label: str) -> None:
         raise SlicerError(
             f"{label} 执行失败（退出码 {proc.returncode}）：{detail[:400]}"
         )
+    return proc.stdout or ""
+
+
+def _parse_wlf_info_last_time(text: str) -> int | None:
+    """Extract the final timestamp from ``wlfman info`` output."""
+    if not text:
+        return None
+    patterns = (
+        r"(?i)(?:last|end)\s+time\s*[:=]\s*(\d+)",
+        r"(?i)time\s+range\s*[:=]\s*\d+\s*(?:\.\.|-|to)\s*(\d+)",
+        r"(?i)start\s*[:=]?\s*\d+[^\n]*?(?:end|last|to)\s*[:=]?\s*(\d+)",
+    )
+    for pat in patterns:
+        m = re.search(pat, text)
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def _default_wlf_work_dir(input_file: Path) -> Path:
@@ -695,6 +761,8 @@ def slice_wlf(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     signal_patterns=None,
     auto_window: bool = True,
+    include_clk: bool = False,
+    clk_period: int | None = None,
 ) -> dict:
     input_file = Path(input_file)
     if not input_file.is_file():
@@ -724,20 +792,32 @@ def slice_wlf(
     window_vcd = slot_dir / "window.vcd"
 
     if fail_time is None:
-        _run_external(
-            [str(wlf2vcd), "-quiet", "-o", str(window_vcd), str(input_file)],
-            "wlf2vcd",
-        )
-        fail_time = last_vcd_timestamp(window_vcd)
+        parsed_last = None
+        try:
+            info_out = _run_external([str(wlfman), "info", str(input_file)], "wlfman info")
+            if isinstance(info_out, str):
+                parsed_last = _parse_wlf_info_last_time(info_out)
+        except SlicerError:
+            parsed_last = None
+        if parsed_last is not None:
+            fail_time = parsed_last
+        else:
+            _run_external(
+                [str(wlf2vcd), "-quiet", "-o", str(window_vcd), str(input_file)],
+                "wlf2vcd",
+            )
+            fail_time = last_vcd_timestamp(window_vcd)
 
     window_start = max(0, int(fail_time) - int(pre))
     window_end = int(fail_time) + int(post)
+    # 提前前导区过滤，兜底部分 WLF 版本在 window_start 不主动写入 $dumpvars 导致 initial_state 退化为 x
+    filter_begin = max(0, window_start - max(int(pre), 1))
     _run_external(
         [
             str(wlfman),
             "filter",
             "-begin",
-            str(window_start),
+            str(filter_begin),
             "-end",
             str(window_end),
             "-o",
@@ -759,6 +839,8 @@ def slice_wlf(
         max_tokens=max_tokens,
         signal_patterns=signal_patterns,
         source_override=str(input_file),
+        include_clk=include_clk,
+        clk_period=clk_period,
     )
 
 
@@ -795,6 +877,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pre", type=int, default=None, help="窗口前扩展时间（非负，默认 150 或无 clk 时 150）")
     parser.add_argument("--post", type=int, default=None, help="窗口后扩展时间（非负，默认 50 或无 clk 时 50）")
     parser.add_argument("--signals", default=None, help="逗号分隔信号名/子串/glob 过滤")
+    parser.add_argument("--include-clk", action="store_true", help="自动选信号时保留纯周期时钟信号（默认过滤以节省 Token 预算）")
     parser.add_argument("--max-signals", type=int, default=DEFAULT_MAX_SIGNALS, help="最多保留信号数（默认 12）")
     parser.add_argument(
         "--max-tokens",
@@ -877,6 +960,8 @@ def main(argv=None) -> int:
                 max_signals=args.max_signals,
                 max_tokens=args.max_tokens,
                 signal_patterns=patterns,
+                include_clk=args.include_clk,
+                clk_period=args.clk_period if args.clk_period > 0 else None,
             )
         else:
             fail_time = args.fail_time
@@ -893,6 +978,8 @@ def main(argv=None) -> int:
                 max_signals=args.max_signals,
                 max_tokens=args.max_tokens,
                 signal_patterns=patterns,
+                include_clk=args.include_clk,
+                clk_period=args.clk_period if args.clk_period > 0 else None,
             )
     except SlicerError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

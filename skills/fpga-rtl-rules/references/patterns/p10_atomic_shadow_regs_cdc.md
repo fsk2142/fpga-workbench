@@ -25,12 +25,16 @@
 // 控制域：整组配置打包后锁存到 hold_cfg，提交期间保持绝对稳定
 logic [CFG_W-1:0] shadow_cfg;
 logic [CFG_W-1:0] hold_cfg;
+logic [CFG_W-1:0] pending_cfg;
+logic [CFG_W-1:0] active_cfg;
+logic [CFG_W-1:0] cdc_dest_out;
 logic             commit_busy;
 logic             commit_accept;
 logic             src_send_flag;
 logic             src_rcv;
 logic             dest_req;
 logic             dest_ack;
+logic             pending_valid;
 // 仅在 4 相电平握手完全空闲（!commit_busy 且 !src_rcv）时接受新提交
 assign commit_accept = i_commit_wr && !commit_busy && !src_rcv;
 // CDC: 4 相电平握手发送：提交拉高 send，收到 rcv 后回零，等待 rcv 撤销
@@ -53,7 +57,7 @@ always_ff @(posedge i_aclk) begin
         commit_busy <= 1'b0;
     end
 end
-// CDC: 提交时整组锁存 hold_cfg，供跨时钟域握手采样
+// CFG: 提交时整组锁存 hold_cfg，供跨时钟域握手采样
 always_ff @(posedge i_aclk) begin
     if (!i_aresetn) begin
         hold_cfg <= '0;
@@ -62,35 +66,55 @@ always_ff @(posedge i_aclk) begin
     end
 end
 assign o_commit_busy = commit_busy;
-// 跨时钟域整组配置搬运：xpm_cdc_handshake 4 相电平握手保证 hold_cfg 原子送达核心域
+// 跨时钟域整组配置搬运：严格按 AMD UG974 仅接 8 个官方端口（无 src_rst/dest_rst）
 xpm_cdc_handshake #(
     .DEST_EXT_HSK(1),
     .DEST_SYNC_FF(2),
     .INIT_SYNC_FF(0),
+    .SIM_ASSERT_CHK(1),
     .SRC_SYNC_FF(2),
     .WIDTH(CFG_W)
 ) u_cfg_cdc (
-    .src_clk(i_aclk),
-    .src_rst(!i_aresetn),
+    .src_clk (i_aclk),
     .src_send(src_send_flag),
-    .src_rcv(src_rcv),
-    .src_in(hold_cfg),
+    .src_rcv (src_rcv),
+    .src_in  (hold_cfg),
     .dest_clk(i_core_clk),
-    .dest_rst(!i_core_rst_n),
     .dest_req(dest_req),
     .dest_ack(dest_ack),
-    .dest_out(pending_cfg)
+    .dest_out(cdc_dest_out)
 );
-// PIPE: 核心域：仅在帧首或空闲边界单拍原子切换 active_cfg，并寄存 dest_ack
+// CDC: 核心域握手收口与帧边界切换解耦：dest_req 到来即刻锁入 pending_cfg 并回 dest_ack，避免停帧死锁控制域
 always_ff @(posedge i_core_clk) begin
     if (!i_core_rst_n) begin
-        active_cfg <= '0;
-        dest_ack <= 1'b0;
-    end else if (!dest_ack && dest_req && (i_frame_sof || i_core_idle)) begin
-        active_cfg <= pending_cfg;
-        dest_ack <= 1'b1;
-    end else if (!dest_req) begin
-        dest_ack <= 1'b0;
+        dest_ack      <= 1'b0;
+        pending_valid <= 1'b0;
+    end else begin
+        if (dest_req && !dest_ack) begin
+            dest_ack      <= 1'b1;
+            pending_valid <= 1'b1;
+        end else begin
+            if (!dest_req) begin
+                dest_ack <= 1'b0;
+            end
+            if (pending_valid && (i_frame_sof || i_core_idle)) begin
+                pending_valid <= 1'b0;
+            end
+        end
+    end
+end
+// CFG: 核心域缓冲与生效配置：收到即暂存 pending_cfg，仅在帧首或空闲边界单拍切换 active_cfg
+always_ff @(posedge i_core_clk) begin
+    if (!i_core_rst_n) begin
+        pending_cfg <= '0;
+        active_cfg  <= '0;
+    end else begin
+        if (dest_req && !dest_ack) begin
+            pending_cfg <= cdc_dest_out;
+        end
+        if (pending_valid && (i_frame_sof || i_core_idle)) begin
+            active_cfg <= pending_cfg;
+        end
     end
 end
 ```

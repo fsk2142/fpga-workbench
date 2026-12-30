@@ -40,8 +40,10 @@ Vivado 严格按 `PROCESSING_ORDER` 五阶段加载全部 XDC/Tcl 约束文件�
 `set_clock_groups` **>** `set_false_path` **>** `set_max_delay` / `set_min_delay` **>** `set_multicycle_path`
 
 - 凡两个时钟域之间存在需要偏斜上限约束的多比特 CDC（手写格雷码/握手，或例化 `xpm_fifo_async`、`xpm_fifo_axis`、`xpm_cdc_gray`、`xpm_cdc_handshake` 之一），**严禁**对同一时钟对使用 `set_clock_groups -asynchronous`；最高优先级时钟组会静默废除内部 `set_max_delay -datapath_only` 与 `set_bus_skew` 并触发 `TIMING-24`。
-- 正确做法：仅对剩余单比特同步路径书写路径级 `set_false_path`；多比特 CDC 使用 `set_max_delay -datapath_only <min(T_src, T_dst)>`（XPM Scoped XDC 已内置时无需重复添加）。
-- 写完例外后运行 `fpga_wb.py doctor <subsystem> --strict` 核查 D4 约束规则；出现 `TIMING-24` 必须重构约束，不得用 `WAIVE` 掩盖。
+- 正确做法：仅对剩余单比特同步路径书写路径级 `set_false_path`；多比特 CDC 必须**成对**使用 `set_bus_skew`（限 bit 间偏斜）+ `set_max_delay -datapath_only <min(T_src, T_dst)>`（防止源/目的寄存器布局被拉过远；XPM Scoped XDC 已内置时无需重复添加）。
+- **路径分段（Path Segmentation）例外辨析（UG903 2026.2）**：若 `set_max_delay -datapath_only` 的 `-from` 指向了内部引脚而非实例/时钟并引发路径分段，分段路径因脱离原时钟域起点而看似不被 `set_clock_groups` 覆盖，但会诱发 `TIMING-42`——并非例外优先级失效，仍须遵守上述优先级链并避免误用引脚级 `-from`。
+- **禁止在 Scoped XDC 中写整对时钟约束（`TIMING-54`）**：时钟全局传播无法限定在子层次内，在模块/IP Scoped XDC 中写跨时钟 `set_false_path`/`set_clock_groups` 会污染整个顶层；多时钟同引脚复用（如 `BUFGMUX`）必须配互斥时钟组（防 `TIMING-56`）。
+- 写完例外后运行 `fpga_wb.py doctor <subsystem> --strict` 核查 D4 约束规则；出现 `TIMING-24` / `TIMING-54` / `TIMING-56` 必须重构约束，不得用 `WAIVE` 掩盖。
 
 ## 2. 虚拟时钟与 SDR/DDR 延迟公式全表
 
@@ -59,6 +61,8 @@ Vivado 严格按 `PROCESSING_ORDER` 五阶段加载全部 XDC/Tcl 约束文件�
 | **源同步 DDR 边沿对齐输入（模板 A：直连 FF 同沿）** | 随路时钟 `<rx_clk>` | 上升：`T/2 - skew_bre`；下降（`-clock_fall -add_delay`）：`T/2 - skew_bfe` | 上升：`skew_are`；下降（`-clock_fall -add_delay`）：`skew_afe` | 对应 AMD AR#63218 修正版模板；FPGA 内部须配合 `IDELAY` 或 MMCM 移相方可闭合保持窗；4 条约束齐全 |
 | **源同步 DDR 边沿对齐输入（模板 B：虚拟发射时钟 + 跨沿切除）** | 虚拟发射时钟 `vclk` + 实测/移相后的捕获时钟 `<rx_clk>` | 4 条输入延迟按模板 A 结构，参考 `vclk` 与 `<rx_clk>` 对齐后代入 | 同左，按捕获沿分上升/下降两组 | 必须配套切除无效跨沿组合（具体切 R→F/F→R 还是 R→R/F→F 须随建钟相移方向以 `report_timing` 逐路径核实）；禁止对整口盲加 `set_false_path` |
 | **源同步 DDR 输出** | 转发衍生时钟 `create_generated_clock -source [get_pins <oddr>/C] -divide_by 1 [get_ports <clk_out>]` | 上升：`tdif_max + tsu_r`；下降（`-clock_fall -add_delay`）：`tdif_max + tsu_f` | 上升：`tdif_min - thd_r`；下降（`-clock_fall -add_delay`）：`tdif_min - thd_f` | `tdif = Tpcb_data - Tpcb_clk`；MMCM 同源 0°/90° 双时钟必须挂接 `CLOCK_DELAY_GROUP` 匹配偏斜；按需配置 0-cycle MCP 与跨沿例外 |
+
+- **板级走线延迟估算初值附注**：常规 FR4 板材走线延迟工程估算约 `6–7 ps/mm`（约 `150–180 ps/inch` / `600 mil/ns`），在尚未取得 PCB 仿真提取值前可用于手算 `set_input_delay` / `set_output_delay` 初版边界，最终以实板叠层报告反标定。
 
 ## 3. `set_multicycle_path` 五场景跨频对照表（UG903）
 
@@ -82,6 +86,7 @@ Vivado 静态时序引擎中，`-setup` 默认以目的时钟（`-end`）为基�
 - **UltraScale / UltraScale+**：支持 `BUFG` / `BUFGCE` / `BUFGCTRL`。
 - **Versal**：OOC 流程使用有效 `BUFGCE` 站点坐标（须在本机用 `get_sites -filter {SITE_TYPE == BUFGCE}` 查询确认）；Versal 估算器对 `HD.CLK_SRC` 的行为可能不同于 UltraScale+，**应用前必须在本机 Vivado 2025.2 OOC 报告中实测核实**，不得沿用旧代结论。
 - 约束边界：`HD.CLK_SRC` 仅允许存在于模块 OOC XDC，严禁混入板级顶层 XDC。
+- **非专用时钟引脚应急约束边界**：外部时钟必须接入 MRCC/SRCC/GC 专用时钟引脚；仅在硬件改版前的临时应急场景下，才允许按器件提示添加 `CLOCK_DEDICATED_ROUTE` 降级放行，并须在 `doc/pitfalls.md` 登记其引入的额外时钟偏斜与布线不确定度，禁止带入量产基线。
 
 ### 4.2 伪收敛 `set_false_path` 六大红线
 
@@ -98,8 +103,8 @@ Vivado 静态时序引擎中，`-setup` 默认以目的时钟（`-end`）为基�
 
 | 违例 / QoR 症状分类 | 量化判据（Vivado 2025.2 / OOC Gate） | 底层物理根因 | 对症改 RTL 处方（第一优先） | 辅助约束/工具选项与禁区 |
 | --- | --- | --- | --- | --- |
-| **Setup（一）：逻辑主导（LOGIC_BOUND）** | 7-Series Logic Delay `> 25%` 或 US+/Versal `> 50%`；且 `Levels > N_green` | 串行 for 展开、深 `if-else if`、非平衡连加、32 位 int 索引、BRAM/DSP 缺流水 | 串行循环改 `log2(N)` 二叉归约树（P01）；非互斥链改并行 `case`，4+ 连加显式括号平衡 `(a+b)+(c+d)`；32 位 int 收窄至 `$clog2`（M17a）；补齐 BRAM `DOA_REG`、URAM `NBPIPE>=1`、DSP `AREG/MREG/PREG`（P03/P04）；超单拍上限则重划流水并改设计卡 | Versal 默认 `-retiming auto` 开启，谨防 CDC 边界被意外重定时；**禁**用 `set_false_path` 伪收敛 |
-| **Setup（二）：布线/扇出主导（NET_OR_FANOUT_BOUND）** | 7-Series Net Delay `> 75%` 或 US+/Versal `> 50%`；`high_fanout.xml` 非时钟/复位网 `> 200`（`> 1000` 判 FAIL） | 单 FSM 状态位/使能广播驱动海量负载；跨 SLR 路径缺纯 FF | 按功能子域/Bank 在 RTL 手动构建平衡树寄存器复制（命名 `_a`/`_b`，每支 `<= 100`）；**严禁复制带 `ASYNC_REG` 的同步链**，须在链后追加 1 级普通中继寄存器再复制；跨 SLR 显式插 2–3 级 `(* shreg_extract = "no" *)` 纯 FF | **禁**在全局高扇出网盲设低阈值 `MAX_FANOUT`（UG949 指出导致次优复制）；按需触发 `--with-opt` 或 `phys_opt_design -slr_crossing_opt` |
+| **Setup（一）：逻辑主导（LOGIC_BOUND）** | 7-Series Logic Delay `> 25%` 或 US+/Versal `> 50%`；且 `Levels > N_green`；联查 `report_design_analysis` 的 Logic Level vs **Routes Distribution**（若级数高但普通互连 Route 数明显偏少，说明主要走 `CARRY`/`MUXF` 内部直连，避免误切拍） | 串行 for 展开、深 `if-else if`、非平衡连加、32 位 int 索引、BRAM/DSP 缺流水、控制脚（CE/R）末端逻辑深 | 串行循环改 `log2(N)` 二叉归约树（P01）；非互斥链改并行 `case`，4+ 连加显式括号平衡 `(a+b)+(c+d)`；32 位 int 收窄至 `$clog2`（M17a）；补齐 BRAM `DOA_REG`、URAM `NBPIPE>=1`、DSP `AREG/MREG/PREG`（P03/P04）；**关键路径终结于 FF 的 CE/R 引脚时用 `(* EXTRACT_ENABLE = "no" *)` / `(* EXTRACT_RESET = "no" *)` 将逻辑下推回直连 `D` 端**（反向强制走控制脚用 `DIRECT_ENABLE`/`DIRECT_RESET`） | Versal 默认 `-retiming auto` 开启，谨防 CDC 边界被意外重定时；多时钟大设计可用 `group_path -name [get_clocks <clk>] -weight 2` 提升最紧主时钟组权重（UG949 2026.2，仅支持整时钟组且注意防挤占次关键时钟）；**禁**用 `set_false_path` 伪收敛 |
+| **Setup（二）：布线/扇出主导（NET_OR_FANOUT_BOUND）** | 7-Series Net Delay `> 75%` 或 US+/Versal `> 50%`；`high_fanout.xml` 非时钟/复位网 `> 200`（`> 1000` 判 FAIL）；或大芯片同步复位网扇出破万成最差路径 | 单 FSM 状态位/使能/同步复位广播驱动海量负载；跨 SLR 路径缺纯 FF | 按功能子域/Bank 手动构建平衡树寄存器复制（每支 `<= 100`）；**高扇出同步复位采用 Reset Pipeline Tree**：顶层与大中子模块入口给 `i_rst_n` 打 1–2 拍局部中继并标 `(* shreg_extract = "no" *)`（保证整条通路释放拍数对齐）；**严禁复制带 `ASYNC_REG` 的同步链**；跨 SLR 插 2–3 级 `(* shreg_extract = "no" *)` 纯 FF | **禁**在全局控制信号盲设低阈值 `MAX_FANOUT`（会引爆 Control Sets）；按物理域精准复制改用 **`FORCE_MAX_FANOUT`** + **`MAX_FANOUT_MODE`**（`CLOCK_REGION` / `SLR` / `MACRO`，UG949 2026.2）；跨时钟区偏斜用 **`USER_CLOCK_ROOT`** + `CLOCK_DELAY_GROUP` 联调；按需触发 `phys_opt_design -slr_crossing_opt` |
 | **Setup（三）：时钟偏斜/不确定度主导** | Clock Skew `< -0.5` ns 或 Clock Uncertainty `> 0.2` ns | 级联时钟缓冲、LUT 门控时钟（`TIMING-14`）、多路 MMCM 偏斜失配 | 根除组合门控/分频时钟（`V32a`），改用触发器 CE 或源头 `BUFGCE`/`BUFGCE_DIV`；同源整数分频并联 `BUFGCE` + `BUFGCE_DIV`（严禁级联缓冲器） | 在缓冲器直驱网段挂 `CLOCK_DELAY_GROUP` 匹配插入延迟；核查 `report_clock_interaction` |
 | **Hold 保持违例** | WHS `< 0` 或 Hold 需求 `> 0` ns；正偏斜 Clock Skew `> +0.5` ns | 跨同源时钟树根失配、源同步相移不足、MCP 漏写 `-hold` | 同源多时钟用并行缓冲 + `CLOCK_DELAY_GROUP` 压降偏斜；源同步输入调 `IDELAYE2/E3` 或 MMCM 相移（不可用 LUT 垫延迟）；复核 MCP `-hold` 乘数 | 布局后大保持违例可试 `phys_opt_design -insert_negative_edge_ffs`；Versal CLB 原生支持半周期保持修复 |
 | **WPWS 脉宽/最小周期违例** | `report_pulse_width` 报 WPWS `< 0`（Min Period / Min High / Min Low / Max Skew） | 超出 BRAM/URAM/DSP/BUFGCE 器件速度等级物理极限；同钟正负沿混用（`V32b`） | 按器件 Data Sheet 降主频并加宽并行度（如 4-ppc 改 8-ppc 降主频至 200 MHz 以内）；根除内部逻辑正负沿混用，双沿仅隔离至 `IDDR`/`ODDR` | 核对 MMCM 占空比与输入时钟抖动，严禁超频硬核 |
@@ -107,4 +112,20 @@ Vivado 静态时序引擎中，`-setup` 默认以目的时钟（`-end`）为基�
 | **Rent 拥塞与 LUT6 纠缠** | `report_design_analysis -complexity` 叶节点 `> 15,000` 且 Rent `> 0.65` 或 Avg Fanout `> 4.0`（WARN），Rent `> 0.85`（FAIL）；拥塞 Level `>= 4` | 巨型全连接 Crossbar、宽动态桶形移位（M17b）、过量宽 MUX（Versal 已取消 MUXF7/8/9）、过量 0/1 级伪流水破坏 1:1 LUT:FF 比例 | 巨型 Crossbar 拆为两级树或分时交换；`>= 64` bit 动态移位拆 2 级流水；清理无益伪流水恢复近 1:1 LUT:FF 比例；Versal 跨 SLR 宽总线迁至 Modular NoC | 拥塞单元设 `MUXF_REMAP` / 关闭 LUT Combining；布线后用 `report_qor_suggestions` 调策略 |
 | **SRL 误吸与 `shreg_extract="no"`** | 跨 SLR 流水或关键路径被自动打包进 SRL16/SRL32 导致出口 Tcko 恶化、无法分散布局或阻断 Retiming | `>= 3` 级无复位连续同构移位寄存默认触发 SRL 推断，且 `SHREG_EXTRACT` 优先级高于 `SRL_STYLE` | **必加** `(* shreg_extract = "no" *)` 的三大场景：跨 SLR 流水寄存链、远距跨时钟区纯走线打拍、需 `synth_design -retiming` 平衡的寄存器边界；普通 `>= 4` 拍局部延迟线改标 `(* srl_style = "srl_reg" *)` 保留末级 FF 改善输出时序 | 严禁对同一对象同时混设矛盾的 `SHREG_EXTRACT`、`SRL_STYLE` 与 `-shreg_min_size` |
 
-> 交付前确认：重构后的改动遵守“零延迟等价优先”纪律；所有时序例外在 `fpga_wb.py doctor <subsystem> --strict` 下零 `TIMING-24` 且 `TIMING-18 == 0`；板级 XDC 仍保持单文件 `xdc/<TOP>.xdc` 六段结构。
+### 5.1 综合/实现保留属性杀伤半径对照表（防误标崩时序）
+
+| 属性 | 生效阶段 | 隐含副作用（杀伤半径） | 正确用法与绝对禁区 |
+| --- | --- | --- | --- |
+| `KEEP` | 仅综合阶段 | 实现期仍可被 `opt_design` 优化删除，不阻断布局优化 | 仅用于综合网表调试定位；不可依赖其跨实现保留探测网 |
+| `DONT_TOUCH` | 综合 + 全实现流程 | 彻底禁止寄存器复制、Retiming、常量传播与 BRAM/DSP 硬核吸收 | 仅用于特殊物理/安全隔离结构；**严禁**为消告警随手加在业务数据通路上 |
+| `ASYNC_REG = "TRUE"` | 综合 + 布局布线 | 自带 `DONT_TOUCH` 且强制把同链 FF 锁入同一 Slice/CLB | 仅标在 2–4 级同步链本体；**严禁**标在链后第 3 拍边沿检测或高扇出控制寄存器上（否则拉满全芯片走线崩时序） |
+| `MARK_DEBUG = "TRUE"` | 综合 + 全实现流程 | 隐式等效 `DONT_TOUCH`，直接打碎硬核吸收与跨 SLR 切分 | **严禁**直接标在 BRAM 首级读出 `ram_q0`、DSP 中间级 `mult_s2` 或跨 SLR 寄存链上；须旁路引出独立观测副本后再挂 `mark_debug` |
+
+### 5.2 Vivado 2026.2 RQA + RQS 与 Last Mile 收敛准入门槛（UG906）
+
+在板级实现冲刺阶段，按 `report_qor_assessment`（RQA）+ `report_qor_suggestions`（RQS）量化决策，杜绝无休止盲试实现策略：
+
+- **Last Mile 准入门槛**：仅当 **RQA Score >= 3** 且 **WNS >= -0.250 ns** 时，才启用 `report_qor_suggestions` 增量建议配合 `place_design -directive LastMile` + `phys_opt_design` 冲刺闭合；若 **RQA Score < 3** 或 **WNS < -0.250 ns**，禁止靠堆实现策略硬冲，立即退回修改 RTL 微架构或约束。
+- **典型高价值 RQS 建议**：`RQS_CLOCK-1`（平衡同步 CDC 路径时钟延迟）、`RQS_AMD_CLOCK-1`（为 PCIe `BUFG_GT` 设定最优 Clock Root）、`RQS_AMD_TIMING-4`（将 IOB 寄存器移入 BLI 改善 Fabric 时序）。
+
+> 交付前确认：重构后的改动遵守“零延迟等价优先”纪律；所有时序例外在 `fpga_wb.py doctor <subsystem> --strict` 下零 `TIMING-24`/`TIMING-54`/`TIMING-56` 且 `TIMING-18 == 0`；板级 XDC 仍保持单文件 `xdc/<TOP>.xdc` 六段结构。

@@ -13,8 +13,8 @@
 | --- | --- | --- |
 | **网络字节序** | 线协议高字节先到达（Big-Endian），AXI-Stream 第 0 字节位于 `tdata[7:0]`（小端字节通道）；多字节字段先用 `bswap16` 重排再比较或运算 | 直接比较裸 `tdata[15:0]`，长度/端口匹配错字节序 |
 | **16 位互联网校验和** | 偶下标字节居高 8 位、奇下标字节居低 8 位，奇数总长度末字节隐含低 8 位补 0；`ones_comp_add16` 并行算 `a+b` 与 `a+b+1` 再按进位二选一，单进位链 | 串行双进位链拉长组合路径；忘记奇数字节补 0 |
-| **RFC 1624 增量校验和** | 改 TTL/地址等字段用 `rfc1624_inc_csum` 更新，规避旧算法在累加和为 `0xFFFF` 时误算 `0xFFFF` 而非 `0x0000` | 整包重算或沿用有边界缺陷的旧式增量算法 |
-| **CRC-32 单字节步进** | 本片段为 8-bit 流式字节步进示例：`crc_next = crc32_byte_step(crc_val, i_axis_tdata)`；末拍 `tlast` 当拍输出 `~crc_next` 并将 `crc_val` 重装 `32'hFFFF_FFFF` | 末拍未折入 CRC 或先寄存再输出 FCS，导致尾字节丢失与 FCS 错拍 |
+| **RFC 1624 增量校验和** | 改 TTL/地址等字段用 `rfc1624_inc_csum` 更新，规避旧算法在累加和为 `0xFFFF` 时误算 `0xFFFF` 而非 `0x0000`；**注意用于 UDP 校验和时若结果为 `0x0000` 须按 RFC 768 强制映射为 `0xFFFF`**（`0x0000` 表示未启用校验和） | 整包重算、沿用有缺陷旧算法，或 UDP 校验和输出 `0x0000` 导致对端忽略校验 |
+| **CRC-32 单字节步进** | 本片段为 8-bit 流式字节步进示例：`crc_next = crc32_byte_step(crc_val, i_axis_tdata)`；末拍 `tlast` 寄存输出 `fcs_data`/`fcs_valid` 规避 `M11`/`M16`，同拍重装 `crc_val = 32'hFFFF_FFFF`（Cut-Through 若需同拍写 `tuser` 仅作模块内部线再统一打拍出端口） | 末拍未折入 CRC、组合 `o_fcs_valid` 依赖 `tready`（M11）或 8 级 XOR 组合直出端口（M16） |
 | **宽总线非满宽末拍** | 32/64-bit 满宽用并行展开（LUT6 归约 2–3 级）；非满宽 `tkeep` 末拍在 32–64 bit 总线上用 4/8 路预计算查表 + 1 级 MUX 后寄存输出，128–256 bit 总线按 2 拍折半折叠 | 单拍大扇入多路选择成为最差时序路径（M15） |
 | **帧级粘滞标志** | 跨周期判据（如 14 字节头-only 帧）寄存 1 拍并在消费后立即清零；帧级粘滞标志严禁活过所属帧 | 标志残留跨帧污染，尾帧误判 |
 
@@ -41,7 +41,7 @@ function automatic logic [15:0] ones_comp_add16(
     sum1 = {1'b0, a} + {1'b0, b} + 17'd1;
     return sum0[16] ? sum1[15:0] : sum0[15:0];
 endfunction
-// RFC 1624 增量校验和更新：精确覆盖 0xFFFF -> 0x0000 边界（V31 automatic）
+// RFC 1624 增量校验和更新：精确覆盖 IPv4 0xFFFF -> 0x0000 边界（UDP 复用时若返回 16'h0000 须外包强制映射为 16'hFFFF）
 function automatic logic [15:0] rfc1624_inc_csum(
     input logic [15:0] hc_old,
     input logic [15:0] m_old,
@@ -67,23 +67,33 @@ function automatic logic [31:0] crc32_byte_step(
     end
     return c;
 endfunction
-// 本片段为 8-bit 流式字节步进示例：i_axis_fire 为 valid && ready 的握手同拍标志
-// 先组合计算本拍 CRC 步进值，再于 tlast 末拍输出反码 FCS 并重装全 1 初态（V9）
+// 本片段为 8-bit 流式字节步进示例：i_axis_fire 为 valid && ready 握手拍
+// 端口输出全寄存（规避 M11 valid 依赖 ready 与 M16 组合深锥直出），帧尾重装全 1 初态背靠背零气泡
 assign crc_next = crc32_byte_step(crc_val, i_axis_tdata);
-assign o_fcs_valid = i_axis_fire && i_axis_tlast;
-assign o_fcs_data  = ~crc_next;
-// DATA: 逐拍更新 CRC-32 状态并在 tlast 末拍重装全 1 初态
+// CTRL: CRC 状态与有效脉冲寄存器（有复位控制块）
 always_ff @( posedge i_clk ) begin
     if ( !i_rst_n ) begin
-        crc_val <= 32'hFFFF_FFFF;
-    end else if ( i_axis_fire ) begin
-        if ( i_axis_tlast ) begin
-            crc_val <= 32'hFFFF_FFFF;
-        end else begin
-            crc_val <= crc_next;
+        crc_val   <= 32'hFFFF_FFFF;
+        fcs_valid <= 1'b0;
+    end else begin
+        fcs_valid <= i_axis_fire && i_axis_tlast;
+        if ( i_axis_fire ) begin
+            if ( i_axis_tlast ) begin
+                crc_val <= 32'hFFFF_FFFF;
+            end else begin
+                crc_val <= crc_next;
+            end
         end
     end
 end
+// DATA: FCS 寄存输出（无复位数据块，仅末拍更新以遵守 Hold-When-Idle 并切断 M16 组合出口）
+always_ff @( posedge i_clk ) begin
+    if ( i_axis_fire && i_axis_tlast ) begin
+        fcs_data <= ~crc_next;
+    end
+end
+assign o_fcs_valid = fcs_valid;
+assign o_fcs_data  = fcs_data;
 // 宽总线 32/64/128/256-bit 非满宽 tkeep 末拍：先按 tkeep 选有效字节集合折叠步进，
 // 32-64 bit 用预计算查表 + 1 级 MUX 寄存输出，128-256 bit 按 2 拍折半折叠
 ```
@@ -109,7 +119,7 @@ assign o_fcs_data = ~crc_val;
 
 ## 4. 落地与验收
 
-1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 拆分 CRC/状态寄存器。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 隔离带复位控制寄存器与无复位数据载荷。
 2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
 3. 仿真覆盖单字节帧、最大帧、背靠背帧、`tlast` 末拍 FCS、端序重排与 RFC 1624 的 `0xFFFF -> 0x0000` 边界。
 4. 宽总线工程补充稀疏 `tkeep` 末拍与随机反压对比独立参考模型，确认逐拍 CRC 与最终 FCS 0 LSB 一致。

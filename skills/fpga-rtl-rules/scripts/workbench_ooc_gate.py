@@ -248,11 +248,13 @@ def evaluate_control_sets(part, total_ffs, device_sites, unique_cs, low_load_cs)
 _UTIL_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|(.*)$")
 
 
-def _parse_utilization_text(text: str) -> dict:
+def _parse_utilization_text(text: str, family: str = "7series") -> dict:
     """Extract used/available numbers for registers and slices/LUTs."""
     used_ff = 0
+    avail_ff = 0
     avail_luts = 0
-    device_sites = 0
+    raw_sites = 0
+    raw_site_is_clb = False
     for line in text.splitlines():
         match = _UTIL_ROW_RE.match(line.strip())
         if not match:
@@ -272,13 +274,26 @@ def _parse_utilization_text(text: str) -> dict:
             "register" in low and used_ff == 0
         ):
             used_ff = nums[0]
+            if len(nums) >= 2:
+                avail_ff = max(avail_ff, max(nums))
         elif low in ("slice", "clb") or low.endswith(" slices"):
-            device_sites = max(nums)
+            raw_sites = max(nums)
+            raw_site_is_clb = low == "clb"
         elif low in ("slice luts", "clb luts", "slice luts (logic)", "clb luts (logic)"):
             avail_luts = max(nums)
-    if device_sites <= 0 and avail_luts > 0:
-        # 每个 Slice 含 4 个 LUT（7-Series/UltraScale+ 通用估算）
-        device_sites = max(1, avail_luts // 4)
+    # 对齐 UG949 (v2026.2) Table 17：唯一真源为 CLB Registers / 8（7-Series/UltraScale+，
+    # 每 8 FF = 1 个控制集槽位；Versal 按 64 FF/CLB），避免 UltraScale+ 命中 CLB 行时与回退公式产生 2x 分裂。
+    device_sites = 0
+    if avail_ff > 0:
+        ffs_per_cs = 64 if family == "versal" else 8
+        device_sites = max(1, avail_ff // ffs_per_cs)
+    elif raw_sites > 0:
+        # UltraScale+ 每个 CLB 含 2 个 half-CLB 控制集槽位；7-Series 每个 Slice 1 个、Versal 每个 CLB 1 个
+        mult = 2 if (family == "ultrascale_plus" and raw_site_is_clb) else 1
+        device_sites = raw_sites * mult
+    elif avail_luts > 0:
+        luts_per_cs = 32 if family == "versal" else 4
+        device_sites = max(1, avail_luts // luts_per_cs)
     return {
         "used_ff": used_ff,
         "avail_luts": avail_luts,
@@ -358,8 +373,10 @@ def parse_control_sets_report(reports_dir, util_path, part) -> dict:
     cs_info = _parse_control_sets_text(cs_text)
     util_info = {"used_ff": 0, "avail_luts": 0, "device_sites": 0}
     if util_path.is_file():
+        family, _speed = classify_device_family(part)
         util_info = _parse_utilization_text(
-            util_path.read_text(encoding="utf-8-sig", errors="replace")
+            util_path.read_text(encoding="utf-8-sig", errors="replace"),
+            family=family,
         )
     result = evaluate_control_sets(
         part,

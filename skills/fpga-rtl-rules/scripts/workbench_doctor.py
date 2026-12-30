@@ -18,6 +18,7 @@ from workbench_hygiene import (
     TEMP_DIR_NAMES,
     TEMP_EXTENSIONS,
     TEMP_FILE_NAMES,
+    compute_deps_rtl_sha256,
     compute_rtl_sha256,
     count_revision_rows,
     find_abs_windows_paths,
@@ -598,6 +599,65 @@ def _iter_tcl_commands(active: str):
         yield cmd
 
 
+def _audit_xdc_max_delay_datapath(active: str, rel_xdc: str, scope_label: str, is_multiclock: bool, issues):
+    """多时钟 XDC 审计：set_max_delay 缺 -datapath_only、-from 误用 get_pins（TIMING-42）与 set_bus_skew 缺配套 set_max_delay。"""
+    has_bus_skew = False
+    has_max_delay_dp = False
+    warned_missing_dp = False
+    warned_pin_seg = False
+    for line in _iter_tcl_commands(active):
+        tokens = _split_tcl_tokens(line)
+        if not tokens:
+            continue
+        cmd = tokens[0]
+        if cmd == "set_bus_skew":
+            has_bus_skew = True
+            continue
+        if cmd != "set_max_delay":
+            continue
+        has_dp = "-datapath_only" in tokens[1:]
+        if has_dp:
+            has_max_delay_dp = True
+            # UG903 TIMING-42: set_max_delay -datapath_only -from [get_pins ...] 会引发路径分段并绕过时钟组优先级
+            if not warned_pin_seg:
+                for idx, tok in enumerate(tokens[1:], start=1):
+                    if tok in ("-from", "-rise_from", "-fall_from") and idx + 1 < len(tokens):
+                        if re.search(r"\bget_pins\b", tokens[idx + 1]):
+                            warned_pin_seg = True
+                            _add_issue(
+                                issues,
+                                "D4",
+                                "WARN",
+                                rel_xdc,
+                                f"{scope_label} XDC 的 `set_max_delay -datapath_only` 在 `-from` 中使用了 `get_pins`，"
+                                "可能触发路径分段（UG903 TIMING-42）；请改用 `get_cells`/`get_clocks` 指定有效起点实例或时钟。",
+                            )
+                            break
+            continue
+        if not is_multiclock or warned_missing_dp:
+            continue
+        if re.search(r"\bget_ports\b", line) and not re.search(r"\bget_(?:clocks|cells|pins)\b", line):
+            continue
+        warned_missing_dp = True
+        _add_issue(
+            issues,
+            "D4",
+            "WARN",
+            rel_xdc,
+            f"{scope_label}多时钟 XDC 出现未带 `-datapath_only` 的 `set_max_delay` 约束；"
+            "异步跨时钟域偏斜限制必须加 `-datapath_only` 以剔除时钟偏斜与发射/捕获沿分析（避免误报或伪收敛）。",
+        )
+    if is_multiclock and has_bus_skew and not has_max_delay_dp:
+        _add_issue(
+            issues,
+            "D4",
+            "WARN",
+            rel_xdc,
+            f"{scope_label}多时钟 XDC 设置了 `set_bus_skew` 但缺少配套 `set_max_delay -datapath_only`；"
+            "按 UG903 第 6 章须成对施加 `set_max_delay -datapath_only` 防止源/目的寄存器布局拉得过远。",
+        )
+
+
 def _audit_xdc_multicycle_paths(active: str, rel_xdc: str, scope_label: str, issues):
     """按 (-from, -to, -through) 路径键逐条校验 set_multicycle_path -setup/-hold 配对及 -start/-end 一致性。"""
     groups = {}
@@ -650,6 +710,14 @@ def _audit_xdc_multicycle_paths(active: str, rel_xdc: str, scope_label: str, iss
                 )
                 break
             if setup_mult is not None and hold_mults and (setup_mult - 1) not in hold_mults:
+                # UG903 同频正小相移标准配对：-setup 2 -end 配 -hold 0 -end（不触发误报）
+                is_pos_phase_pair = (
+                    setup_mult == 2
+                    and setup_eff == "end"
+                    and any(ref == "end" and m == 0 for ref, m in entry["holds"])
+                )
+                if is_pos_phase_pair:
+                    continue
                 got = ", ".join(str(m) for m in sorted(set(hold_mults)))
                 _add_issue(
                     issues,
@@ -784,6 +852,10 @@ def _check_board_xdc_audit(board_dir: Path, root: Path, issues):
                 "请通过 report_exceptions -ignored 核实不存在同路径覆写（TIMING-24）。",
             )
         _audit_xdc_multicycle_paths(active, rel_xdc, "板级", issues)
+        board_clk_cnt = len(re.findall(r"\bcreate_clock\b", active_joined)) + len(
+            re.findall(r"\bcreate_generated_clock\b", active_joined)
+        )
+        _audit_xdc_max_delay_datapath(active, rel_xdc, "板级", board_clk_cnt >= 2, issues)
         delay_groups = {}
         for line in active.splitlines():
             tokens = _split_tcl_tokens(line)
@@ -982,10 +1054,47 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
             _check_markdown_health(synth_dir / "synth.md", root, issues)
             _check_part_doc_consistency(synth_dir / "synth.md", _join_rel(rel_mod, "synth/synth.md"), manifest.get("part"), issues)
         tcl_path = synth_dir / "run_synth.tcl"
+        tcl_active = ""
         if tcl_path.is_file():
             tcl_active = _strip_tcl_comments(tcl_path.read_text(encoding="utf-8-sig", errors="replace"))
             if "-mode out_of_context" not in tcl_active:
                 _add_issue(issues, "D4", "ERROR", _join_rel(rel_mod, "synth/run_synth.tcl"), "run_synth.tcl 缺少 synth_design -mode out_of_context。")
+        # Scan active RTL for XPM macros once (used by both run_synth.tcl auto_detect_xpm and XDC TIMING-24 audit)
+        all_xpm_hits = set()
+        scoped_xpm_hits = set()
+        if rtl_dir.is_dir():
+            for src in sorted(rtl_dir.rglob("*")):
+                if not src.is_file() or src.suffix.lower() not in {".sv", ".v", ".svh"}:
+                    continue
+                rel_parts = [p.lower() for p in src.relative_to(rtl_dir).parts]
+                dir_parts = rel_parts[:-1]
+                if any(
+                    p == "arch" or "_bak_" in p or p.startswith("_bak_") or "_archive" in p
+                    for p in dir_parts
+                ):
+                    continue
+                stem = src.stem.lower()
+                if stem.startswith("tb_") or stem.endswith(("_tb", "_stub", "_probe", "_tb_cov")):
+                    continue
+                try:
+                    src_text = _strip_sv_comments(src.read_text(encoding="utf-8-sig", errors="replace"))
+                except OSError:
+                    continue
+                for m_xpm in re.finditer(r"\b(xpm_[a-z0-9_]+)\b", src_text, re.I):
+                    all_xpm_hits.add(m_xpm.group(1).lower())
+                for macro in XPM_SCOPED_MAXDELAY_MACROS:
+                    if re.search(rf"\b{macro}\b", src_text):
+                        scoped_xpm_hits.add(macro)
+        if all_xpm_hits and tcl_path.is_file() and "auto_detect_xpm" not in tcl_active:
+            xpm_sample = ", ".join(sorted(all_xpm_hits)[:4])
+            _add_issue(
+                issues,
+                "D4",
+                "WARN",
+                _join_rel(rel_mod, "synth/run_synth.tcl"),
+                f"模块 RTL 例化了 XPM 宏（{xpm_sample}），但 run_synth.tcl 缺少 `auto_detect_xpm`；"
+                "非工程 OOC 综合可能报 [Synth 8-439] 或丢失 XPM Scoped XDC，请在 read_verilog 后、synth_design 前添加 `catch { auto_detect_xpm }`。",
+            )
         if not manifest.get("is_package"):
             xdc_path = synth_dir / f"{mod_dir.name}.xdc"
             if xdc_path.is_file():
@@ -1006,45 +1115,23 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                         "模块 XDC 同时包含 set_clock_groups -asynchronous 与 set_max_delay -datapath_only，"
                         "前者优先级最高会静默覆盖多比特 CDC 偏斜上限（TIMING-24），请拆分为路径级 set_false_path 或隔离时钟对作用域。",
                     )
-                if has_async_groups and rtl_dir.is_dir():
-                    xpm_hits = set()
-                    for src in sorted(rtl_dir.rglob("*")):
-                        if not src.is_file() or src.suffix.lower() not in {".sv", ".v", ".svh"}:
-                            continue
-                        rel_parts = [p.lower() for p in src.relative_to(rtl_dir).parts]
-                        dir_parts = rel_parts[:-1]
-                        if any(
-                            p == "arch" or "_bak_" in p or p.startswith("_bak_") or "_archive" in p
-                            for p in dir_parts
-                        ):
-                            continue
-                        stem = src.stem.lower()
-                        if stem.startswith("tb_") or stem.endswith(("_tb", "_stub", "_probe", "_tb_cov")):
-                            continue
-                        try:
-                            src_text = _strip_sv_comments(src.read_text(encoding="utf-8-sig", errors="replace"))
-                        except OSError:
-                            continue
-                        for macro in XPM_SCOPED_MAXDELAY_MACROS:
-                            if re.search(rf"\b{macro}\b", src_text):
-                                xpm_hits.add(macro)
-                    if xpm_hits:
-                        clocks = manifest.get("clocks") or {}
-                        manifest_clk_cnt = len(clocks) if isinstance(clocks, dict) else 0
-                        xdc_clk_cnt = len(re.findall(r"\bcreate_clock\b", xdc_active))
-                        clk_cnt = max(manifest_clk_cnt, xdc_clk_cnt)
-                        xpm_list = ", ".join(sorted(xpm_hits))
-                        _add_issue(
-                            issues,
-                            "D4",
-                            "ERROR" if clk_cnt <= 2 else "WARN",
-                            rel_xdc,
-                            f"模块 RTL 例化 XPM 宏（{xpm_list}）且 XDC 使用 set_clock_groups -asynchronous；"
-                            "XPM 内部 Scoped XDC 的 set_max_delay -datapath_only 会被最高优先级静默覆盖（TIMING-24），"
-                            "请改用路径级 set_false_path 隔离其余单比特异步路径。",
-                        )
-                _audit_xdc_multicycle_paths(xdc_active, rel_xdc, "模块", issues)
                 clocks = manifest.get("clocks") or {}
+                manifest_clk_cnt = len(clocks) if isinstance(clocks, dict) else 0
+                xdc_clk_cnt = len(re.findall(r"\bcreate_clock\b", xdc_active))
+                clk_cnt = max(manifest_clk_cnt, xdc_clk_cnt)
+                if has_async_groups and scoped_xpm_hits:
+                    xpm_list = ", ".join(sorted(scoped_xpm_hits))
+                    _add_issue(
+                        issues,
+                        "D4",
+                        "ERROR" if clk_cnt <= 2 else "WARN",
+                        rel_xdc,
+                        f"模块 RTL 例化 XPM 宏（{xpm_list}）且 XDC 使用 set_clock_groups -asynchronous；"
+                        "XPM 内部 Scoped XDC 的 set_max_delay -datapath_only 会被最高优先级静默覆盖（TIMING-24），"
+                        "请改用路径级 set_false_path 隔离其余单比特异步路径。",
+                    )
+                _audit_xdc_multicycle_paths(xdc_active, rel_xdc, "模块", issues)
+                _audit_xdc_max_delay_datapath(xdc_active, rel_xdc, "模块", clk_cnt >= 2, issues)
                 if isinstance(clocks, dict) and clocks:
                     for line in xdc_active.splitlines():
                         if "create_clock" not in line:
@@ -1101,6 +1188,21 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                     run_do.relative_to(root).as_posix(),
                     "run.do 缺少 onerror 或 catch+非零 quit 退出码传播，仿真出错时可能返回 0 造成假通过。",
                 )
+            has_sva_fail_check = bool(
+                re.search(
+                    r"assertion\s+count\b[^\n]*-fails|\bassertfail\b|\bfcover\b[^\n]*-fails",
+                    do_txt,
+                    re.I,
+                )
+            )
+            if not has_sva_fail_check:
+                _add_issue(
+                    issues,
+                    "D4",
+                    "WARN",
+                    run_do.relative_to(root).as_posix(),
+                    "run.do 缺少 SVA 断言失败计数清零校验（如 `assertion count -fails -r /` 非 0 退出），SVA 触发错误时可能返回 0 造成假通过。",
+                )
         for vfile in sorted(verif_dir.rglob("*"), key=lambda p: p.as_posix().lower()):
             if not vfile.is_file() or vfile.suffix.lower() not in {".sv", ".svh", ".v", ".vh"}:
                 continue
@@ -1111,8 +1213,11 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
             txt_v = raw_v[3:].decode("utf-8", errors="replace") if raw_v.startswith(b"\xef\xbb\xbf") else raw_v.decode("utf-8", errors="replace")
             seen_default_bin = False
             seen_posedge_eq = False
+            after_posedge_event = False
             for idx_ln, ln in enumerate(txt_v.splitlines(), 1):
-                code_ln = re.sub(r"//.*", "", ln)
+                code_ln = re.sub(r"//.*", "", ln).strip()
+                if not code_ln:
+                    continue
                 if not seen_default_bin and re.search(r"\bbins\s+\w+\s*=\s*default\b", code_ln):
                     _add_issue(
                         issues,
@@ -1122,15 +1227,52 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                         f"L{idx_ln}: 禁止 `bins ... = default`（QuestaSim 中 default 不建覆盖仓，易导致覆盖率空洞失真），请显式列举合法值。",
                     )
                     seen_default_bin = True
-                if not seen_posedge_eq and re.search(r"@\s*\(\s*posedge\s+[^)]+\)\s*[A-Za-z_]\w*(?:\[[^\]]+\])?\s*=(?!=)", code_ln):
-                    _add_issue(
-                        issues,
-                        "D4",
-                        "ERROR",
-                        rel_v,
-                        f"L{idx_ln}: 禁止在 DUT 采样同一 posedge 用阻塞赋值 `=` 驱动输入信号（delta-cycle 竞争），请改用 `<=`、negedge 或 clocking 块。",
+                if not seen_posedge_eq:
+                    # 仅针对驱动 DUT 输入信号的阻塞赋值报 ERROR，避免误杀 TB 局部变量采样（如 `@(posedge clk); obs = o_data;`）
+                    m_single = re.search(
+                        r"@\s*\(\s*posedge\s+[^)]+\)\s*([A-Za-z_]\w*(?:\[[^\]]+\]|\.[A-Za-z_]\w*)*)\s*=(?!=)\s*(.*)",
+                        code_ln,
                     )
-                    seen_posedge_eq = True
+                    m_two = (
+                        re.match(
+                            r"^(?!localparam\b|parameter\b|int\b|integer\b|logic\b|bit\b|reg\b|wire\b|"
+                            r"byte\b|shortint\b|longint\b|real\b|string\b|for\b|if\b|else\b|case\b|"
+                            r"begin\b|end\b|return\b|disable\b|wait\b)"
+                            r"([A-Za-z_]\w*(?:\[[^\]]+\]|\.[A-Za-z_]\w*)*)\s*=(?!=)\s*(.*)",
+                            code_ln,
+                        )
+                        if after_posedge_event
+                        else None
+                    )
+                    hit_match = m_single or m_two
+                    if hit_match is not None:
+                        lhs_tok = hit_match.group(1)
+                        rhs_tok = hit_match.group(2)
+                        is_dut_input_lhs = bool(
+                            re.match(r"^(?:i_|s_|dut\.|u_dut\.|vif\.)", lhs_tok)
+                            or re.search(r"(?:^|_)(?:t?valid|t?ready|t?data|t?last|t?keep|t?user|rst|rst_n|aresetn|en|req|wr_en|rd_en|awvalid|wvalid|arvalid|bready|rready)$", lhs_tok.split("[")[0], re.I)
+                        )
+                        reads_dut_output_rhs = bool(re.search(r"\b(?:o_|m_)[A-Za-z0-9_]+\b", rhs_tok))
+                        if m_single is not None and not reads_dut_output_rhs:
+                            is_blocking_drive = True
+                        elif m_two is not None and is_dut_input_lhs and not reads_dut_output_rhs:
+                            is_blocking_drive = True
+                        else:
+                            is_blocking_drive = False
+                        if is_blocking_drive:
+                            _add_issue(
+                                issues,
+                                "D4",
+                                "ERROR",
+                                rel_v,
+                                f"L{idx_ln}: 禁止在 DUT 采样同一 posedge 用阻塞赋值 `=` 驱动输入信号（delta-cycle 竞争），请改用 `<=`、negedge 或 clocking 块。",
+                            )
+                            seen_posedge_eq = True
+                # Track standalone `@(posedge ...);` / `@(posedge ...)` lines (excluding always/property/covergroup)
+                after_posedge_event = bool(
+                    not re.match(r"^(?:always\w*|property\b|sequence\b|covergroup\b)", code_ln)
+                    and re.search(r"@\s*\(\s*posedge\s+[^)]+\)\s*;?\s*$", code_ln)
+                )
                 if seen_default_bin and seen_posedge_eq:
                     break
 
@@ -1151,8 +1293,9 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                     "建议沉淀独立参考模型（verif/models/）或静态金标向量（verif/vectors/），避免仅靠同构自证。",
                 )
 
-    # D6: Evidence freshness via RTL SHA256
+    # D6: Evidence freshness via RTL SHA256 (+ optional deps_sha256 when manifest.deps resolves to RTL)
     lint_md = spec_dir / "lint.md"
+    expected_deps_hash = compute_deps_rtl_sha256(mod_dir, manifest, short=True)
     if lint_md.is_file() and rtl_dir.is_dir():
         expected_hash = compute_rtl_sha256(rtl_dir, short=True)
         lint_text = lint_md.read_text(encoding="utf-8-sig", errors="replace")
@@ -1167,6 +1310,39 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                 _join_rel(rel_mod, "spec/lint.md"),
                 f"RTL 已变更（当前 {expected_hash} != 记录 {m_hash.group(1)[:12]}），证据可能过期。",
             )
+        if expected_deps_hash:
+            m_deps = re.search(r"deps_sha256:\s*([0-9a-fA-F]{12,64})", lint_text)
+            if not m_deps:
+                _add_issue(
+                    issues,
+                    "D6",
+                    "INFO",
+                    _join_rel(rel_mod, "spec/lint.md"),
+                    "模块声明了 manifest.deps 但 lint.md 尚未记录 deps_sha256，建议重跑 fpga_wb.py doc sync-lint <mod> --check。",
+                )
+            elif m_deps.group(1)[:12].lower() != expected_deps_hash.lower():
+                _add_issue(
+                    issues,
+                    "D6",
+                    "WARN",
+                    _join_rel(rel_mod, "spec/lint.md"),
+                    f"依赖包/上游模块 RTL 已变更（当前 deps_sha256 {expected_deps_hash} != 记录 {m_deps.group(1)[:12]}），上游验证/综合证据可能过期。",
+                )
+    if expected_deps_hash:
+        for rel_doc_sub in ("verif/verif.md", "synth/synth.md"):
+            doc_file = mod_dir / rel_doc_sub
+            if not doc_file.is_file():
+                continue
+            doc_txt = doc_file.read_text(encoding="utf-8-sig", errors="replace")
+            m_deps = re.search(r"deps_sha256:\s*([0-9a-fA-F]{12,64})", doc_txt)
+            if m_deps and m_deps.group(1)[:12].lower() != expected_deps_hash.lower():
+                _add_issue(
+                    issues,
+                    "D6",
+                    "WARN",
+                    _join_rel(rel_mod, rel_doc_sub),
+                    f"依赖包/上游模块 RTL 已变更（当前 deps_sha256 {expected_deps_hash} != 记录 {m_deps.group(1)[:12]}），建议重跑验证/综合刷新证据。",
+                )
 
 
 def _check_board_prj(board_dir: Path, root: Path, issues, rtl_index: dict):

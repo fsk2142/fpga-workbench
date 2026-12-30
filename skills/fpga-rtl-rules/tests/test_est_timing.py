@@ -259,6 +259,8 @@ Longest topological path in sl_div_pipe (length=7):
         self.assertIn("synth_xilinx -family xcup -noiopad -top foo -uram", script_full)
         self.assertIn("-G WIDTH=16", script_full)
         self.assertIn("delete t:FD*", script_full)
+        self.assertIn("t:IDDR* t:ODDR*", script_full)
+        self.assertIn("t:RX_BITSLICE t:TX_BITSLICE t:BITSLICE_CONTROL t:GTYE4_*", script_full)
 
         script_coarse = est.build_yosys_script(closure, "foo", "xc7", fast_coarse=True)
         self.assertIn("-run begin:coarse", script_coarse)

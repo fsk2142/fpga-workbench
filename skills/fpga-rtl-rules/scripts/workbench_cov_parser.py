@@ -55,15 +55,24 @@ _METRIC_NAME_MAP = {
     "instances": "instances",
 }
 
+_TOTALS_HEADER_RE = re.compile(
+    r"^\s*(?:Coverage\s+Report\s+Totals\b|Design\s+Totals\b|Totals\s+BY\s+INSTANCES\b)",
+    re.IGNORECASE,
+)
+
+NON_WAIVABLE_METRICS = frozenset({"assertions"})
+
 PROFILE_THRESHOLDS = {
     "CTRL_FSM": {
         "assertions": 100.0,
+        "directives": 100.0,
         "fsm_states": 100.0,
         "fsm_transitions": 95.0,
         "branches": 90.0,
         "conditions": 85.0,
         "statements": 95.0,
         "expressions": 85.0,
+        "covergroup_bins": 90.0,
     },
     "BUS_PROTO": {
         "assertions": 100.0,
@@ -72,14 +81,17 @@ PROFILE_THRESHOLDS = {
         "conditions": 85.0,
         "statements": 95.0,
         "expressions": 80.0,
+        "covergroup_bins": 95.0,
     },
     "DATAPATH": {
         "assertions": 100.0,
+        "directives": 100.0,
         "branches": 90.0,
         "conditions": 80.0,
         "statements": 95.0,
         "expressions": 80.0,
         "toggles": 80.0,
+        "covergroup_bins": 90.0,
     },
     "MEM_FIFO": {
         "assertions": 100.0,
@@ -95,6 +107,7 @@ PROFILE_THRESHOLDS = {
         "conditions": 90.0,
         "branches": 90.0,
         "statements": 95.0,
+        "covergroup_bins": 95.0,
     },
 }
 
@@ -151,9 +164,18 @@ def parse_vcover_summary(text_or_path) -> dict:
     else:
         text = str(text_or_path or "")
 
+    all_lines = text.splitlines()
+    # Anchor to the final Totals section when per-instance breakdowns precede Totals.
+    totals_start = 0
+    for idx, line in enumerate(all_lines):
+        if _TOTALS_HEADER_RE.match(line):
+            totals_start = idx
+    parse_lines = all_lines[totals_start:]
+    parse_text = "\n".join(parse_lines)
+
     metrics: dict = {}
     rows = []
-    for line in text.splitlines():
+    for line in parse_lines:
         match = _ROW_RE.match(line)
         if not match:
             continue
@@ -177,14 +199,10 @@ def parse_vcover_summary(text_or_path) -> dict:
             "coverage": coverage,
         }
         rows.append({"raw_name": raw_name, "key": name, **record})
-        # Prefer the first (top-level) occurrence of a metric.
         if name not in metrics:
             metrics[name] = record
-        else:
-            # e.g. Covergroup Bins appears indented under Covergroups; keep dedicated key.
-            pass
 
-    total_match = _TOTAL_RE.search(text)
+    total_match = _TOTAL_RE.search(parse_text) or _TOTAL_RE.search(text)
     total = float(total_match.group(1)) if total_match else None
     if total is None:
         # Fallback: some vcover versions print only the table; compute weighted total.
@@ -202,7 +220,7 @@ def parse_vcover_summary(text_or_path) -> dict:
         if weighted:
             w_total = sum(w for _, w in weighted)
             total = round(sum(c * w for c, w in weighted) / w_total, 2) if w_total else None
-    inst_match = _INSTANCES_RE.search(text)
+    inst_match = _INSTANCES_RE.search(parse_text) or _INSTANCES_RE.search(text)
     instances = int(inst_match.group(1)) if inst_match else None
 
     result = {
@@ -340,10 +358,32 @@ def evaluate_coverage(metrics_or_report: dict, profile: str = "CTRL_FSM", waiver
         waiver_profile = waiver.get("profile") if isinstance(waiver, dict) else None
         if waiver_profile and normalize_profile(waiver_profile) != profile_name:
             waiver = {}
-        waived = bool(isinstance(waiver, dict) and waiver.get("waived"))
+        raw_waived = bool(isinstance(waiver, dict) and waiver.get("waived"))
+        raw_threshold = (
+            float(waiver["threshold"])
+            if isinstance(waiver, dict) and waiver.get("threshold") is not None
+            else None
+        )
+        reason_text = str(waiver.get("reason", "") or "").strip() if isinstance(waiver, dict) else ""
+        waiver_rejected = ""
+        waived = False
         threshold = base_threshold
-        if isinstance(waiver, dict) and waiver.get("threshold") is not None:
-            threshold = float(waiver["threshold"])
+
+        if metric in NON_WAIVABLE_METRICS:
+            if raw_waived or (raw_threshold is not None and raw_threshold < base_threshold):
+                waiver_rejected = f"{metric} 为断言硬红线，禁止豁免或降低门槛"
+        else:
+            if raw_waived:
+                if reason_text:
+                    waived = True
+                else:
+                    waiver_rejected = "覆盖率豁免必须提供非空 reason 理由"
+            if raw_threshold is not None:
+                if raw_threshold < base_threshold and not reason_text:
+                    waiver_rejected = waiver_rejected or "降低覆盖率门槛必须提供非空 reason 理由"
+                else:
+                    threshold = raw_threshold
+
         record = metrics.get(metric)
         coverage = None
         if isinstance(record, dict):
@@ -353,15 +393,18 @@ def evaluate_coverage(metrics_or_report: dict, profile: str = "CTRL_FSM", waiver
             passed = True
         elif not passed:
             failed = True
-        checks.append({
+        entry = {
             "metric": metric,
             "threshold": threshold,
             "coverage": coverage,
             "pass": bool(passed),
             "waived": waived,
-            "waiver_reason": (waiver.get("reason", "") if isinstance(waiver, dict) else ""),
+            "waiver_reason": reason_text if (waived or (threshold != base_threshold)) else "",
             "missing": record is None,
-        })
+        }
+        if waiver_rejected:
+            entry["waiver_rejected"] = waiver_rejected
+        checks.append(entry)
     return {
         "profile": profile_name,
         "verdict": "FAIL" if failed else "PASS",

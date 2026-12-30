@@ -10,9 +10,9 @@
 | 位宽定义 | `RND_W = IN_W - SHIFT + 1` 使用 `localparam int`，避免有符号/无符号混算（M02） |
 | 对齐与护卫位 | 不同 Q 格式对齐时先左移小数位较短者，保留护卫位后再乘加；全精度结果进 `MREG/PREG` |
 | 奇偶收敛舍入 | 取 `half = x[SHIFT-1]`、`sticky = \|x[SHIFT-2:0]`、`lsb = x[SHIFT]`，进位条件 `half && (sticky \|\| lsb)`，先扩 1 位符号 |
-| 对称饱和 | 输出锁定 `[-(2^(W-1)-1), +(2^(W-1)-1)]`；求相反数/绝对值前检测 `x == -2^(W-1)` 并钳位至 `MAX_POS` |
-| 2D Padding | 3×3 窗口在 (1,1) 时中心对齐 (0,0)；末行后由 `flush_row` 补推 1 行空拍完成底边输出；Zero/Replicate/Mirror-101 在窗口出口单拍 MUX 替换 |
-| 同步恢复 | Early-SOF 立即重置行/列计数并置 `sync_err_out`；超长行写保护；缺 EOL 看门狗退出；`in_frame` 在帧首置 1、末行 EOL 清 0（1×1 帧 SOF/EOL 同拍直接清 0） |
+| 对称饱和 | 输出锁定 `[-(2^(W-1)-1), +(2^(W-1)-1)]`；采用高位全同归约判溢出（同 P05，省去额外进位链），仅多判一拍全零末位拦截 `-2^(W-1)`；求相反数/绝对值前拦截 `MIN_ASYM` 钳位至 `MAX_POS` |
+| 2D Padding | 3×3 窗口在 (1,1) 时中心对齐 (0,0)；末行后由 `flush_row` 补推 1 行空拍完成底边输出；Zero/Replicate/Mirror-101 在窗口出口单拍 MUX 替换；多像素并行（如 8-ppc）非整除行尾须由 `tkeep`/`tuser` 携带像素有效掩码并在滤波/Padding 处屏蔽无效通道 |
+| 同步恢复 | Early-SOF 立即重置行/列计数并置 `sync_err_out`；单拍行（`i_sof && i_eol` 同拍且 `ROW_MAX != 0`）须直接装载 `row_cnt <= 1` 防全帧行号少 1；缺 EOL 看门狗退出；`in_frame` 帧首置 1、末行 EOL 清 0 |
 
 - 关键不变量：舍入/饱和在乘法流水后的独立一拍完成，输出寄存；`in_frame` 必须同时具备置位与清零路径，避免 Early-SOF 判定恒 0 或恒 1。
 - 边界条件：`OUT_W == 2` 时 `MIN_SYM` 为 `-1`、`MIN_ASYM` 为 `-2`；`IN_W - SHIFT == OUT_W` 时 `RND_W - OUT_W == 1` 恰好保留 1 位符号扩展。
@@ -27,18 +27,16 @@
 // 前置参数守卫（R65）：OUT_W >= 2、SHIFT >= 2 且 IN_W - SHIFT >= OUT_W
 // 守卫满足时 RND_W - OUT_W >= 1，多扩 1 位符号位防止最大正数进位时翻转符号
 localparam int RND_W = IN_W - SHIFT + 1;
-localparam logic signed [OUT_W-1:0] MAX_POS     = $signed({1'b0, {(OUT_W-1){1'b1}}});
-localparam logic signed [OUT_W-1:0] MIN_SYM     = $signed({1'b1, {(OUT_W-2){1'b0}}, 1'b1});
-localparam logic signed [OUT_W-1:0] MIN_ASYM    = $signed({1'b1, {(OUT_W-1){1'b0}}});
-localparam logic signed [RND_W-1:0] MAX_POS_EXT = $signed({{(RND_W-OUT_W){1'b0}}, MAX_POS});
-localparam logic signed [RND_W-1:0] MIN_SYM_EXT = $signed({{(RND_W-OUT_W){1'b1}}, MIN_SYM});
+localparam logic signed [OUT_W-1:0] MAX_POS  = $signed({1'b0, {(OUT_W-1){1'b1}}});
+localparam logic signed [OUT_W-1:0] MIN_SYM  = $signed({1'b1, {(OUT_W-2){1'b0}}, 1'b1});
+localparam logic signed [OUT_W-1:0] MIN_ASYM = $signed({1'b1, {(OUT_W-1){1'b0}}});
 // 奇偶收敛舍入：half 与 sticky/lsb 组合判定，先扩 1 位符号防舍入上溢
 assign rnd_inc     = i_data[SHIFT-1] && ((|i_data[SHIFT-2:0]) || i_data[SHIFT]);
 assign shifted_ext = $signed({i_data[IN_W-1], i_data[IN_W-1:SHIFT]});
 assign rounded_ext = shifted_ext + $signed({{(RND_W-1){1'b0}}, rnd_inc});
-// 对称饱和组合判定：纯连续赋值纯组合输出，杜绝 M22 锁存器风险
-assign ovf_pos    = rounded_ext > MAX_POS_EXT;
-assign ovf_neg    = rounded_ext < MIN_SYM_EXT;
+// 对称饱和高位归约判别：与 P05 统一高位全同归约（省去带符号大小比较进位链），并拦截对称下界 MIN_ASYM
+assign ovf_pos    = (!rounded_ext[RND_W-1]) && (|rounded_ext[RND_W-2:OUT_W-1]);
+assign ovf_neg    = ( rounded_ext[RND_W-1]) && ((!(&rounded_ext[RND_W-2:OUT_W-1])) || (rounded_ext[OUT_W-1:0] == MIN_ASYM));
 assign sat_flag_c = ovf_pos || ovf_neg;
 assign sat_data_c = ovf_pos ? MAX_POS :
                     ovf_neg ? MIN_SYM :
@@ -86,12 +84,12 @@ always_comb begin
         endcase
     end
 end
-// CTRL: Early-SOF 异常切帧与行号恢复：帧中途收到新 SOF 立即归零行计数并上报异常
+// CTRL: Early-SOF 异常切帧与单拍行保护：i_sof && i_eol 同拍且 ROW_MAX != 0 时直接装 1，防全帧行号少 1
 always_ff @( posedge i_clk ) begin
     if ( !i_rst_n ) begin
         row_cnt <= '0;
     end else if ( i_pix_fire && i_sof ) begin
-        row_cnt <= '0;
+        row_cnt <= (i_eol && (ROW_MAX != '0)) ? ROW_W'(1'b1) : '0;
     end else if ( i_pix_fire && i_eol && (row_cnt != ROW_MAX) ) begin
         row_cnt <= row_cnt + ROW_W'(1'b1);
     end

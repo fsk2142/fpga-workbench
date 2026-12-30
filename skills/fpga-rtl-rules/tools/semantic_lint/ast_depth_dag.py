@@ -2,8 +2,8 @@
 
 Implements:
 * M15: pre-synthesis weighted combinational depth DAG (LUT6-equivalent)
-* M16: sequential module primary output combinational cone depth > 1.5 LUT-eq (review)
-* M25: sequential module combinational ``*ready``/``*tready`` output not gated by reset (review)
+* M16: sequential module primary output combinational cone depth > 1.5 LUT-eq (serious)
+* M25: sequential module combinational ``*ready``/``*tready`` output not gated by reset (serious)
 
 All rules operate on the existing ``AstRuleRunner`` AST context.  No third
 party dependency is required beyond pyslang (already imported by ast_rules).
@@ -35,6 +35,10 @@ _RESET_WORD = (
     r"areset|areset_n|aresetn|srst|srst_n|nrst|nrst_n)"
 )
 _RESET_NAME_RE = re.compile(rf"^(?:[a-z0-9]+_)*{_RESET_WORD}$")
+_LOW_ACTIVE_RST_RE = re.compile(
+    r"(?:_n|_ni|rstn|resetn|arstn|aresetn|srstn|^nrst|_nrst)$",
+    re.I,
+)
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _READY_RE = re.compile(r"(?:^|_)(?:t)?ready$")
 _CLOCK_RE = re.compile(r"(?:^|_)(?:clk|clock)(?:_|$)")
@@ -61,6 +65,12 @@ def _is_reset_name(name) -> bool:
     if not name:
         return False
     return bool(_RESET_NAME_RE.match(_norm_name(name)))
+
+
+def _is_active_low_reset(name) -> bool:
+    if not name:
+        return False
+    return bool(_LOW_ACTIVE_RST_RE.search(_norm_name(name)))
 
 
 def _is_ready_name(name) -> bool:
@@ -338,12 +348,18 @@ class DepthAnalyzer:
             return max(depths) if depths else 0.0
         if name == "UnaryExpression":
             op = _op_name(expr)
-            inner = self.expr_depth(getattr(expr, "operand", None), env, const_map)
+            operand = getattr(expr, "operand", None)
+            inner = self.expr_depth(operand, env, const_map)
             if op in ("Plus", "Minus", "Postincrement", "Postdecrement",
                       "Preincrement", "Predecrement"):
                 return inner + 0.35
-            if op in ("BitwiseNot", "BitwiseAnd", "BitwiseOr", "BitwiseXor",
-                      "BitwiseNand", "BitwiseNor", "BitwiseXnor", "LogicalNot"):
+            if op in ("BitwiseAnd", "BitwiseOr", "BitwiseXor",
+                      "BitwiseNand", "BitwiseNor", "BitwiseXnor"):
+                w = _bit_width(operand, 1)
+                if w > 1:
+                    return inner + max(0.5, float(_ceil_log(6.0, w)))
+                return inner + 0.35
+            if op in ("BitwiseNot", "LogicalNot"):
                 return inner + 0.35
             return inner + 0.35
         if name == "ConditionalExpression":
@@ -995,20 +1011,37 @@ class DepthAnalyzer:
             for key, keyset in ctx["deps"].items():
                 deps.setdefault(key, set()).update(keyset)
 
-        # Include always_ff RHS combinational cones in M15 D_max (sources stay 0).
+        # Include always_ff RHS and control condition combinational cones in M15 D_max.
         ff_rhs_max = 0.0
         ff_rhs_loc = None
         for pb in always_ffs:
             for node in self.runner._block_nodes(pb):
-                if _type_name(node) != "AssignmentExpression":
-                    continue
-                rhs = getattr(node, "right", None)
-                if rhs is None:
-                    continue
-                depth = self.expr_depth(rhs, final_env, {})
-                if depth > ff_rhs_max + _FP_EPS:
-                    ff_rhs_max = depth
-                    ff_rhs_loc = self.runner._node_location(node)
+                tname = _type_name(node)
+                if tname == "AssignmentExpression":
+                    rhs = getattr(node, "right", None)
+                    if rhs is None:
+                        continue
+                    depth = self.expr_depth(rhs, final_env, {})
+                    if depth > ff_rhs_max + _FP_EPS:
+                        ff_rhs_max = depth
+                        ff_rhs_loc = self.runner._node_location(node)
+                elif tname == "ConditionalStatement":
+                    for item in (getattr(node, "conditions", []) or []):
+                        cexpr = getattr(item, "expr", None)
+                        if cexpr is None:
+                            continue
+                        depth = self.expr_depth(cexpr, final_env, {})
+                        if depth > ff_rhs_max + _FP_EPS:
+                            ff_rhs_max = depth
+                            ff_rhs_loc = self.runner._node_location(cexpr) or self.runner._node_location(node)
+                elif tname == "CaseStatement":
+                    cexpr = getattr(node, "expr", None)
+                    if cexpr is None:
+                        continue
+                    depth = self.expr_depth(cexpr, final_env, {})
+                    if depth > ff_rhs_max + _FP_EPS:
+                        ff_rhs_max = depth
+                        ff_rhs_loc = self.runner._node_location(cexpr) or self.runner._node_location(node)
 
         # ---- M15 ----
         # Aggregate element slots (sym_key, const_idx) by base symbol (max) so
@@ -1076,6 +1109,11 @@ class DepthAnalyzer:
         if always_ffs and reset_inputs:
             reset_names = {name for name, _key, _loc in reset_inputs}
             reset_keys = {key for _name, key, _loc in reset_inputs}
+            reset_asserted_env = {
+                key: (0 if _is_active_low_reset(name) else 1)
+                for name, key, _loc in reset_inputs
+            }
+            reset_eval_env = self._eval_comb_under_reset(comb_blocks, reset_asserted_env)
 
             def reachable_deps(start_keys):
                 seen = set()
@@ -1107,17 +1145,6 @@ class DepthAnalyzer:
                     if ikey not in locs and ikey not in deps:
                         continue
                 cone = reachable_deps({ikey})
-                gated = bool(cone & reset_keys)
-                if not gated:
-                    for dep_key in cone:
-                        # Match reset symbol by name suffix as fallback
-                        display = str(dep_key)
-                        tail = display.split(".")[-1]
-                        if _is_reset_name(tail):
-                            gated = True
-                            break
-                if gated:
-                    continue
                 # 纯寄存器连续别名（如 assign o_tready = ready_q;）无输入组合依赖，视为已寄存输出
                 leaves = [
                     key for key in cone
@@ -1128,16 +1155,167 @@ class DepthAnalyzer:
                     for key in leaves
                 ):
                     continue
+                has_reset_dep = bool(cone & reset_keys)
+                if not has_reset_dep:
+                    for dep_key in cone:
+                        display = str(dep_key)
+                        tail = display.split(".")[-1]
+                        if _is_reset_name(tail):
+                            has_reset_dep = True
+                            break
+                forced_zero = reset_eval_env.get(ikey) == 0
+                if has_reset_dep and forced_zero:
+                    continue
                 loc = locs.get(ikey, (None, 0.0))[0] or ploc
                 if loc is None:
                     continue
-                self.runner._add(
-                    "M25",
-                    loc,
-                    f"时序模块组合输出 `{pname}` 未与显式复位输入 "
-                    f"{sorted(reset_names)} 门控；复位期间 ready/tready 可能保持高电平，"
-                    "建议在输出表达式中显式与复位信号门控或改为寄存输出。",
-                )
+                if has_reset_dep and not forced_zero:
+                    self.runner._add(
+                        "M25",
+                        loc,
+                        f"时序模块组合输出 `{pname}` 引用了复位信号 {sorted(reset_names)}，"
+                        "但复位极性反写或使用了 `||` 导致复位有效期间输出无法拉低为 0；"
+                        "请检查低/高有效复位极性（如 `i_rst_n && ...`）或改为寄存输出。",
+                    )
+                else:
+                    self.runner._add(
+                        "M25",
+                        loc,
+                        f"时序模块组合输出 `{pname}` 未与显式复位输入 "
+                        f"{sorted(reset_names)} 门控；复位期间 ready/tready 可能保持高电平，"
+                        "建议在输出表达式中显式与复位信号门控或改为寄存输出。",
+                    )
+
+    def _eval_bool_expr(self, expr, env):
+        """3-valued logic evaluator (0 / 1 / None) when reset inputs are asserted."""
+        if expr is None:
+            return None
+        cval = self._const_value(expr, {})
+        if cval is not None:
+            return 0 if cval == 0 else 1
+        name = _type_name(expr)
+        if name == "NamedValueExpression":
+            sym = getattr(expr, "symbol", None)
+            if sym is None:
+                return None
+            return env.get(self._sym_key(sym))
+        if name == "ConversionExpression":
+            return self._eval_bool_expr(getattr(expr, "operand", None), env)
+        if name == "UnaryExpression":
+            op = _op_name(expr)
+            v = self._eval_bool_expr(getattr(expr, "operand", None), env)
+            if op in ("LogicalNot", "BitwiseNot"):
+                return (1 - v) if v in (0, 1) else None
+            if op in ("Plus", "BitwiseOr"):
+                return v
+            return None
+        if name == "BinaryExpression":
+            op = _op_name(expr)
+            lv = self._eval_bool_expr(getattr(expr, "left", None), env)
+            rv = self._eval_bool_expr(getattr(expr, "right", None), env)
+            if op in ("LogicalAnd", "BinaryAnd"):
+                if lv == 0 or rv == 0:
+                    return 0
+                if lv == 1 and rv == 1:
+                    return 1
+                return None
+            if op in ("LogicalOr", "BinaryOr"):
+                if lv == 1 or rv == 1:
+                    return 1
+                if lv == 0 and rv == 0:
+                    return 0
+                return None
+            if op == "Equality" and lv in (0, 1) and rv in (0, 1):
+                return 1 if lv == rv else 0
+            if op == "Inequality" and lv in (0, 1) and rv in (0, 1):
+                return 1 if lv != rv else 0
+            return None
+        if name == "ConditionalExpression":
+            cond_val = None
+            conditions = getattr(expr, "conditions", None)
+            if conditions:
+                vals = [self._eval_bool_expr(getattr(item, "expr", None), env) for item in conditions]
+                if 0 in vals:
+                    cond_val = 0
+                elif vals and all(v == 1 for v in vals):
+                    cond_val = 1
+            else:
+                cond_val = self._eval_bool_expr(getattr(expr, "pred", None), env)
+            if cond_val == 1:
+                return self._eval_bool_expr(getattr(expr, "left", None), env)
+            if cond_val == 0:
+                return self._eval_bool_expr(getattr(expr, "right", None), env)
+            lv = self._eval_bool_expr(getattr(expr, "left", None), env)
+            rv = self._eval_bool_expr(getattr(expr, "right", None), env)
+            return lv if lv == rv else None
+        return None
+
+    def _eval_bool_stmt(self, stmt, env):
+        if stmt is None:
+            return
+        name = _type_name(stmt)
+        if name == "AssignmentExpression":
+            val = self._eval_bool_expr(getattr(stmt, "right", None), env)
+            for sym in self.runner._lhs_symbols(getattr(stmt, "left", None)):
+                key = self._sym_key(sym)
+                if val is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = val
+            return
+        if name == "ExpressionStatement":
+            self._eval_bool_stmt(getattr(stmt, "expr", None), env)
+            return
+        if name == "BlockStatement":
+            for child in self.runner._block_children(stmt):
+                self._eval_bool_stmt(child, env)
+            return
+        if name == "ConditionalStatement":
+            conds = list(getattr(stmt, "conditions", []) or [])
+            vals = [self._eval_bool_expr(getattr(item, "expr", None), env) for item in conds]
+            if 0 in vals:
+                cond_val = 0
+            elif vals and all(v == 1 for v in vals):
+                cond_val = 1
+            else:
+                cond_val = None
+            if cond_val == 1:
+                self._eval_bool_stmt(getattr(stmt, "ifTrue", None), env)
+            elif cond_val == 0:
+                self._eval_bool_stmt(getattr(stmt, "ifFalse", None), env)
+            else:
+                env_t = dict(env)
+                env_f = dict(env)
+                self._eval_bool_stmt(getattr(stmt, "ifTrue", None), env_t)
+                self._eval_bool_stmt(getattr(stmt, "ifFalse", None), env_f)
+                all_keys = set(env_t) | set(env_f) | set(env)
+                for key in all_keys:
+                    vt = env_t.get(key)
+                    vf = env_f.get(key)
+                    if vt is not None and vt == vf:
+                        env[key] = vt
+                    else:
+                        env.pop(key, None)
+            return
+        body = getattr(stmt, "body", None)
+        if body is not None:
+            self._eval_bool_stmt(body, env)
+
+    def _eval_comb_under_reset(self, comb_blocks, reset_asserted_env):
+        """Fixed-point 3-valued propagation across combinational blocks with reset asserted."""
+        env = dict(reset_asserted_env)
+        for _ in range(8):
+            before = dict(env)
+            for kind, node in comb_blocks:
+                if kind == "assign":
+                    self._eval_bool_stmt(node, env)
+                else:
+                    self._eval_bool_stmt(getattr(node, "body", None), env)
+            for rk, rv in reset_asserted_env.items():
+                env[rk] = rv
+            if env == before:
+                break
+        return env
 
     def _has_comb_driver(self, final_env, locs, deps, key) -> bool:
         if key in locs or key in deps:

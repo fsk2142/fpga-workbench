@@ -190,7 +190,7 @@ class WaveSliceTests(unittest.TestCase):
 
     def test_vcd_parse_window_initial_state_alias_and_dedupe(self):
         data = self.run_slice(
-            self.vcd, "--fail-time", "100", "--pre", "50", "--post", "20", "--json"
+            self.vcd, "--fail-time", "100", "--pre", "50", "--post", "20", "--include-clk", "--json"
         )
         self.assertEqual(data["tool"], "workbench_vcd_slicer")
         self.assertEqual(data["source"], str(self.vcd))
@@ -1267,6 +1267,132 @@ class CliRoutingAndSafetyTests(unittest.TestCase):
                     self.assertNotIn(token, source)
         self.assertNotIn("pyslang", (SCRIPTS_DIR / "workbench_vcd_slicer.py").read_text(encoding="utf-8"))
         self.assertNotIn("pyslang", (SCRIPTS_DIR / "workbench_rtl_mutator.py").read_text(encoding="utf-8"))
+
+    def test_vcd_slicer_p1_default_clk_filter_dumpvars_and_wlfman_info(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # 1) Default auto-selection filters out pure periodic clock signals
+            vcd = base / "clk_filter.vcd"
+            write_text_lf(
+                vcd,
+                "$timescale 1ns $end\n"
+                "$scope module top $end\n"
+                "$var wire 1 ! i_clk $end\n"
+                "$var wire 1 @ i_rst_n $end\n"
+                "$var wire 8 % data_bus [7:0] $end\n"
+                "$upscope $end\n"
+                "$enddefinitions $end\n"
+                "#50\n"
+                "$dumpvars\n"
+                "0!\n1@\nb00001010 %\n"
+                "$end\n"
+                "#60\n1!\nb00001011 %\n"
+                "#70\n0!\n",
+            )
+            res = vcd_slicer.parse_vcd(vcd, fail_time=70, pre=20, post=10)
+            self.assertNotIn("top.i_clk", res["signals"])
+            self.assertIn("top.i_rst_n", res["signals"])
+            self.assertIn("top.data_bus[7:0]", res["signals"])
+            # $dumpvars at window_start=50 preserves steady initial_state instead of 'x'
+            self.assertEqual(res["initial_state"]["top.data_bus[7:0]"], "0xa")
+            self.assertEqual(res["initial_state"]["top.i_rst_n"], "1")
+
+            # 2) slice_wlf(fail_time=None) uses wlfman info before falling back to wlf2vcd
+            wlf = base / "big.wlf"
+            wlf.write_bytes(b"wlf")
+            tool_dir = base / "qbin"
+            tool_dir.mkdir()
+            for name in ("wlfman.exe", "wlf2vcd.exe"):
+                (tool_dir / name).write_bytes(b"bin")
+            calls = []
+            orig_find = vcd_slicer.find_questa_tool
+            orig_run = vcd_slicer._run_external
+
+            def fake_find(exe_name, questa_bin=None):
+                return tool_dir / f"{exe_name}.exe"
+
+            def fake_run(cmd, label):
+                calls.append((label, list(cmd)))
+                if label == "wlfman info":
+                    return "File: big.wlf\nTime range: 0 .. 1000\n"
+                if label == "wlf2vcd":
+                    out = Path(cmd[cmd.index("-o") + 1])
+                    out.write_text(vcd.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+                return ""
+
+            vcd_slicer.find_questa_tool = fake_find
+            vcd_slicer._run_external = fake_run
+            try:
+                out_wlf = vcd_slicer.slice_wlf(
+                    wlf, fail_time=None, pre=50, post=10, work_dir=base / "w"
+                )
+            finally:
+                vcd_slicer.find_questa_tool = orig_find
+                vcd_slicer._run_external = orig_run
+            labels = [lbl for lbl, _ in calls]
+            self.assertEqual(labels, ["wlfman info", "wlfman filter", "wlf2vcd"])
+            self.assertEqual(out_wlf["fail_time"], 1000)
+
+    def test_mutator_p1_hardening_skips_sim_gen_stall_forms_and_compile_error(self):
+        rtl_text = (
+            "module p1_mut #(parameter int N = 4) (\n"
+            "    input logic i_clk, input logic i_rst_n, input logic i_valid,\n"
+            "    input logic i_ready, input logic i_stall, output logic o_q\n"
+            ");\n"
+            "    logic [3:0] rst_cnt;\n"
+            "    generate\n"
+            "        if (N > 1) begin : g_hi\n"
+            "            for (genvar g_i = 0; g_i < N; g_i++) begin : g_lane\n"
+            "            end\n"
+            "        end\n"
+            "    endgenerate\n"
+            "    always_ff @(posedge i_clk) begin\n"
+            "        if (!i_rst_n) rst_cnt <= 4'd0;\n"
+            "        else if (rst_cnt == 4'd15) rst_cnt <= 4'd0;\n"
+            "        else if (i_ready) rst_cnt <= rst_cnt + 4'd1;\n"
+            "    end\n"
+            "    assign fire_l = i_ready && i_valid;\n"
+            "    assign s_rdy  = !o_q || i_ready;\n"
+            "`ifndef SYNTHESIS\n"
+            "    always_ff @(posedge i_clk) if (!i_rst_n) $display(\"sim\");\n"
+            "`endif\n"
+            "endmodule\n"
+        )
+        cands = rtl_mutator.scan_mutants(rtl_text)
+        # No mutation inside `ifndef SYNTHESIS or generate header lines
+        self.assertFalse(any("g_i < N" in c["before"] or "N > 1" in c["before"] for c in cands), cands)
+        self.assertFalse(any("$display" in rtl_text[c["start"]:c["end"]+20] for c in cands), cands)
+        # rst_cnt must NOT trigger MUT_DROP_RST; real !i_rst_n MUST trigger MUT_DROP_RST
+        rst_muts = [c for c in cands if c["operator"] == rtl_mutator.MUT_DROP_RST]
+        self.assertEqual(len(rst_muts), 1, rst_muts)
+        self.assertIn("i_rst_n", rst_muts[0]["before"])
+        # Extended MUT_DROP_STALL_GUARD covers ready &&, || ready, and if (ready)
+        stall_befores = {c["before"] for c in cands if c["operator"] == rtl_mutator.MUT_DROP_STALL_GUARD}
+        self.assertIn("if (i_ready)", stall_befores)
+        self.assertIn("i_ready &&", stall_befores)
+        self.assertIn("|| i_ready", stall_befores)
+        # Compile error must map to COMPILE_ERROR and NOT count as KILLED
+        self.assertTrue(rtl_mutator._is_compile_error("** Error: (vlog-13069) Syntax error near 'end'"))
+        self.assertFalse(rtl_mutator._is_compile_error("TEST FAIL: mismatch at beat 5"))
+        rep = rtl_mutator._build_report(
+            rtl_path=Path("x.sv"),
+            work_dir=Path("w"),
+            baseline_passed=True,
+            total_candidates=2,
+            selected=[{}, {}],
+            mutant_entries=[
+                {"id": "M001", "operator": "MUT_DROP_RST", "line": 1, "before": "a", "after": "b", "status": "COMPILE_ERROR", "returncode": 1},
+                {"id": "M002", "operator": "MUT_LOGIC_OP", "line": 2, "before": "&&", "after": "||", "status": "SURVIVED", "returncode": 0},
+            ],
+            sha_before="0",
+            sha_after="0",
+            seed=42,
+            max_mutants=2,
+            dry_run=False,
+        )
+        self.assertEqual(rep["compile_error"], 1)
+        self.assertEqual(rep["killed"], 0)
+        self.assertEqual(rep["kill_rate"], 0.0)
 
 
 if __name__ == "__main__":

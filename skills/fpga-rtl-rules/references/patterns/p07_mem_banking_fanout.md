@@ -23,7 +23,8 @@
 > 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
-// 3×3 滑窗核心：2 条无复位 READ_FIRST 行缓存 + 写地址延迟一拍 + 三行同列对齐
+// 3×3 滑窗核心：lb0_mem 单口 READ_FIRST 同块读写 + lb0_q0 严格单扇出进 lb0_q1（吸收 DOA_REG）
+// 再用 lb0_q1 写入 lb1_mem[col_addr_d2]，三行输出同列 2 拍对齐，杜绝 [Synth 8-7052]
 (* ram_style = "block" *) logic [PIX_W-1:0] lb0_mem [0:(1<<COL_W)-1];
 (* ram_style = "block" *) logic [PIX_W-1:0] lb1_mem [0:(1<<COL_W)-1];
 logic [PIX_W-1:0] r0_s1;
@@ -33,55 +34,46 @@ logic [PIX_W-1:0] lb0_q1;
 logic [PIX_W-1:0] lb1_q0;
 logic [PIX_W-1:0] lb1_q1;
 logic [COL_W-1:0] col_addr_d1;
+logic [COL_W-1:0] col_addr_d2;
 logic             pix_en_d1;
-// MEM: 单口 READ_FIRST：非阻塞赋值同拍先读旧值再写新行，存储阵列严禁复位
+logic             pix_en_d2;
+// MEM: 第 1 条行缓存单口 READ_FIRST：读写合入同一无复位 always_ff，lb0_q0 仅喂给 lb0_q1 保 DOA_REG 吸收
 always_ff @(posedge i_clk) begin
     if (i_pix_en) begin
-        lb0_q0 <= lb0_mem[i_col_addr];
-    end
-end
-always_ff @(posedge i_clk) begin
-    if (i_pix_en) begin
+        lb0_q0              <= lb0_mem[i_col_addr];
         lb0_mem[i_col_addr] <= i_row_cur;
     end
 end
+// MEM: 第 2 条行缓存 SDP 同步读写：读用当前列、写用延迟 2 拍列址并写入已出 DOA_REG 的 lb0_q1
 always_ff @(posedge i_clk) begin
     if (i_pix_en) begin
         lb1_q0 <= lb1_mem[i_col_addr];
     end
+    if (pix_en_d2) begin
+        lb1_mem[col_addr_d2] <= lb0_q1;
+    end
 end
+// PIPE: 输出寄存器与直通数据对齐（无复位数据块：lb0_q0/lb1_q0 各自严格单扇出进 DOA_REG）
 always_ff @(posedge i_clk) begin
     if (i_pix_en) begin
         r0_s1 <= i_row_cur;
+        r0_s2 <= r0_s1;
     end
-end
-// PIPE: 写地址与写使能延迟一拍，使 lb0_q0 写回 lb1_mem 时与读出列严格同址
-always_ff @(posedge i_clk) begin
-    col_addr_d1 <= i_col_addr;
-end
-always_ff @(posedge i_clk) begin
-    pix_en_d1 <= i_pix_en;
-end
-// MEM: 第 2 条行缓存按延迟一拍的地址写入上一行像素，消除整行错列
-always_ff @(posedge i_clk) begin
     if (pix_en_d1) begin
-        lb1_mem[col_addr_d1] <= lb0_q0;
-    end
-end
-// PIPE: 第 2 拍输出寄存器：无复位、单扇出，吸收进 BRAM DOA_REG，三行同列对齐
-always_ff @(posedge i_clk) begin
-    if (i_pix_en) begin
         lb0_q1 <= lb0_q0;
-    end
-end
-always_ff @(posedge i_clk) begin
-    if (i_pix_en) begin
         lb1_q1 <= lb1_q0;
     end
+    col_addr_d1 <= i_col_addr;
+    col_addr_d2 <= col_addr_d1;
 end
+// CTRL: 随路使能打拍（独立有复位控制块，满足 V9）
 always_ff @(posedge i_clk) begin
-    if (i_pix_en) begin
-        r0_s2 <= r0_s1;
+    if (!i_rst_n) begin
+        pix_en_d1 <= 1'b0;
+        pix_en_d2 <= 1'b0;
+    end else begin
+        pix_en_d1 <= i_pix_en;
+        pix_en_d2 <= pix_en_d1;
     end
 end
 assign o_row0_d2 = r0_s2;

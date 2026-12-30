@@ -51,12 +51,32 @@ DEFAULT_SEED = 42
 DEFAULT_TIMEOUT = 60
 
 _RESET_IDENT_RE = re.compile(
-    r"(?:^|_)(?:rst|reset|areset|rstn|resetn|arst)(?:_|$|\d)", re.I
+    r"^(?:[a-z0-9]+_)*(?:rst|rst_n|rstn|reset|reset_n|resetn|arst|arst_n|"
+    r"areset|areset_n|aresetn|srst|srst_n|nrst|nrst_n)$",
+    re.I,
 )
 _STALL_TERM_RE = re.compile(r"(?:^|_)(?:t?ready|stall)(?:_|$)", re.I)
 _STALL_AND_RE = re.compile(
     r"&&\s*(?P<term>\([ \t]*[!~]?[ \t]*[A-Za-z_]\w*[ \t]*\)|[!~]?[ \t]*[A-Za-z_]\w*)"
     r"(?![\w(\[.])"
+)
+_STALL_AND_LEFT_RE = re.compile(
+    r"(?<![\w.\]])(?P<term>\([ \t]*[!~]?[ \t]*[A-Za-z_]\w*[ \t]*\)|[!~][ \t]*[A-Za-z_]\w*|[A-Za-z_]\w*)"
+    r"\s*&&"
+)
+_STALL_OR_RIGHT_RE = re.compile(
+    r"\|\|\s*(?P<term>\([ \t]*[!~]?[ \t]*[A-Za-z_]\w*[ \t]*\)|[!~]?[ \t]*[A-Za-z_]\w*)"
+    r"(?![\w(\[.])"
+)
+_SINGLE_STALL_COND_RE = re.compile(
+    r"^[ \t]*\(?[ \t]*[!~]?[ \t]*([A-Za-z_]\w*)[ \t]*\)?[ \t]*$"
+)
+_COMPILE_ERR_RE = re.compile(
+    r"\*\*\s*Error:\s*\((?:vlog|vcom|vopt)-\d+\)|"
+    r"%Error(?:-|\s*:)|"
+    r"\bSyntax\s+error\b|\bparse\s+error\b|\bCompilation\s+failed\b|"
+    r"\bError-\[SE\]|\bElaboration\s+failed\b|\bunexpected\s+token\b",
+    re.I,
 )
 _BOUNDARY_OP_RE = re.compile(r">=|<=|==|!=|>|<")
 _LOGIC_OP_RE = re.compile(r"&&|\|\|")
@@ -152,7 +172,115 @@ def mask_source(text: str) -> str:
     return "".join(chars)
 
 
-def _skip_spans(masked: str) -> list[tuple[int, int]]:
+def _sim_only_spans(text: str) -> list[tuple[int, int]]:
+    """Return character spans for `ifndef SYNTHESIS / `ifdef SIMULATION / translate_off regions."""
+    spans: list[tuple[int, int]] = []
+    lines = text.splitlines(keepends=True)
+    offset = 0
+    if_stack: list[tuple[bool, int]] = []  # (is_sim_only, start_offset)
+    trans_off_start: int | None = None
+    for line in lines:
+        stripped = line.strip()
+        if re.search(r"//[^\n]*\b(?:synthesis|synopsys|pragma)\s+translate_off\b", line, re.I):
+            if trans_off_start is None:
+                trans_off_start = offset
+        elif re.search(r"//[^\n]*\b(?:synthesis|synopsys|pragma)\s+translate_on\b", line, re.I):
+            if trans_off_start is not None:
+                spans.append((trans_off_start, offset + len(line)))
+                trans_off_start = None
+        m_ifndef = re.match(r"`ifndef\s+(\w+)", stripped)
+        m_ifdef = re.match(r"`ifdef\s+(\w+)", stripped)
+        if m_ifndef:
+            macro = m_ifndef.group(1).upper()
+            if_stack.append((macro == "SYNTHESIS", offset))
+        elif m_ifdef:
+            macro = m_ifdef.group(1).upper()
+            is_sim = macro in {"SIMULATION", "FORMAL"} or macro.startswith("SIM_")
+            if_stack.append((is_sim, offset))
+        elif re.match(r"`else\b", stripped) and if_stack:
+            is_sim, start_off = if_stack.pop()
+            if is_sim:
+                spans.append((start_off, offset))
+                if_stack.append((False, offset))
+            else:
+                if_stack.append((False, start_off))
+        elif re.match(r"`endif\b", stripped) and if_stack:
+            is_sim, start_off = if_stack.pop()
+            if is_sim:
+                spans.append((start_off, offset + len(line)))
+        offset += len(line)
+    if trans_off_start is not None:
+        spans.append((trans_off_start, len(text)))
+    for is_sim, start_off in if_stack:
+        if is_sim:
+            spans.append((start_off, len(text)))
+    return spans
+
+
+def _generate_header_spans(masked: str) -> list[tuple[int, int]]:
+    """Return spans covering generate-for (genvar) and generate-if/case condition headers."""
+    spans: list[tuple[int, int]] = []
+    length = len(masked)
+    # 1) Any for (...) header containing `genvar`
+    for match in re.finditer(r"\bfor\b", masked):
+        cursor = match.end()
+        while cursor < length and masked[cursor] in " \t\r\n":
+            cursor += 1
+        if cursor >= length or masked[cursor] != "(":
+            continue
+        depth = 0
+        scan = cursor
+        while scan < length:
+            ch = masked[scan]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    header = masked[cursor + 1 : scan]
+                    if re.search(r"\bgenvar\b", header):
+                        spans.append((match.start(), scan + 1))
+                    break
+            scan += 1
+    # 2) if (...) headers inside generate ... endgenerate outside procedural blocks
+    proc_spans: list[tuple[int, int]] = []
+    for pm in re.finditer(r"\b(?:always_ff|always_comb|always_latch|always|initial|function|task)\b", masked):
+        # Approximate procedural body span via begin/end balance
+        scan = pm.end()
+        end_pos = scan
+        bdepth = 0
+        saw_begin = False
+        for tm in re.finditer(r"\b(?:begin|end|endfunction|endtask)\b|;", masked[scan:]):
+            tok = tm.group(0)
+            if tok == "begin":
+                bdepth += 1
+                saw_begin = True
+            elif tok == "end":
+                bdepth = max(0, bdepth - 1)
+                if saw_begin and bdepth == 0:
+                    end_pos = scan + tm.end()
+                    break
+            elif tok in ("endfunction", "endtask"):
+                end_pos = scan + tm.end()
+                break
+            elif tok == ";" and not saw_begin:
+                end_pos = scan + tm.end()
+                break
+        if end_pos > pm.start():
+            proc_spans.append((pm.start(), end_pos))
+    for gm in re.finditer(r"\bgenerate\b", masked):
+        end_m = re.search(r"\bendgenerate\b", masked[gm.end() :])
+        if not end_m:
+            continue
+        g_start = gm.end()
+        g_end = gm.end() + end_m.start()
+        for if_start, _open_p, close_p, _cond in _find_if_conditions(masked):
+            if g_start <= if_start < g_end and not _in_spans(if_start, proc_spans):
+                spans.append((if_start, close_p + 1))
+    return spans
+
+
+def _skip_spans(masked: str, raw_text: str = "") -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for match in _SKIP_KEYWORD_RE.finditer(masked):
         start = match.start()
@@ -161,6 +289,9 @@ def _skip_spans(masked: str) -> list[tuple[int, int]]:
         semicolon = masked.find(";", match.end())
         end = semicolon + 1 if semicolon != -1 else len(masked)
         spans.append((start, end))
+    if raw_text:
+        spans.extend(_sim_only_spans(raw_text))
+    spans.extend(_generate_header_spans(masked))
     return spans
 
 
@@ -464,7 +595,7 @@ def _operator_boundary_ok(masked: str, pos: int, operator: str) -> bool:
 def scan_mutants(text: str) -> list[dict]:
     """Generate all single-point mutation candidates with source offsets."""
     masked = mask_source(text)
-    skip_spans = _skip_spans(masked)
+    skip_spans = _skip_spans(masked, raw_text=text)
     starts = _line_starts(text)
     context_spans = _comparison_context_spans(masked)
     candidates: list[dict] = []
@@ -494,21 +625,75 @@ def scan_mutants(text: str) -> list[dict]:
     for if_start, open_paren, close_paren, condition in _find_if_conditions(masked):
         if _in_spans(if_start, skip_spans):
             continue
-        if not _has_reset_identifier(condition):
+        if _has_reset_identifier(condition):
+            end = close_paren + 1
+            add_candidate(
+                MUT_DROP_RST,
+                if_start,
+                end,
+                text[if_start:end],
+                "if (1'b0)",
+            )
             continue
-        end = close_paren + 1
-        add_candidate(
-            MUT_DROP_RST,
-            if_start,
-            end,
-            text[if_start:end],
-            "if (1'b0)",
-        )
+        # 2d) MUT_DROP_STALL_GUARD: standalone if (ready) / if (!stall) -> if (1'b1)
+        m_single = _SINGLE_STALL_COND_RE.match(condition)
+        if m_single and _has_stall_term(m_single.group(1)):
+            end = close_paren + 1
+            add_candidate(
+                MUT_DROP_STALL_GUARD,
+                if_start,
+                end,
+                text[if_start:end],
+                "if (1'b1)",
+            )
 
-    # 2) MUT_DROP_STALL_GUARD: ready/stall guarded && term -> 1'b1.
+    # 2a) MUT_DROP_STALL_GUARD: && ready/stall -> && 1'b1.
+    stall_term_spans: list[tuple[int, int]] = []
     for match in _STALL_AND_RE.finditer(masked):
         term = match.group("term")
         if not _has_stall_term(term):
+            continue
+        start = match.start()
+        end = match.end()
+        if _in_spans(start, skip_spans):
+            continue
+        stall_term_spans.append((match.start("term"), match.end("term")))
+        add_candidate(
+            MUT_DROP_STALL_GUARD,
+            start,
+            end,
+            text[start:end],
+            "&& 1'b1",
+        )
+
+    # 2b) MUT_DROP_STALL_GUARD: ready/stall && -> 1'b1 && (skip terms already covered by 2a).
+    for match in _STALL_AND_LEFT_RE.finditer(masked):
+        term = match.group("term")
+        if not _has_stall_term(term):
+            continue
+        tstart, tend = match.start("term"), match.end("term")
+        if _overlaps(tstart, tend, stall_term_spans):
+            continue
+        start = match.start()
+        end = match.end()
+        if _in_spans(start, skip_spans):
+            continue
+        stall_term_spans.append((tstart, tend))
+        add_candidate(
+            MUT_DROP_STALL_GUARD,
+            start,
+            end,
+            text[start:end],
+            "1'b1 &&",
+        )
+
+    # 2c) MUT_DROP_STALL_GUARD: || ready/stall -> || 1'b1 (drops backpressure guard).
+    for match in _STALL_OR_RIGHT_RE.finditer(masked):
+        term = match.group("term")
+        if not _has_stall_term(term):
+            continue
+        tstart, tend = match.start("term"), match.end("term")
+        if _overlaps(tstart, tend, stall_term_spans):
             continue
         start = match.start()
         end = match.end()
@@ -519,7 +704,7 @@ def scan_mutants(text: str) -> list[dict]:
             start,
             end,
             text[start:end],
-            "&& 1'b1",
+            "|| 1'b1",
         )
 
     # 3) MUT_BOUNDARY_OP: comparisons only (never nonblocking 'q <= d;').
@@ -792,6 +977,10 @@ def _public_mutant(mutant: dict, status: str, returncode) -> dict:
     }
 
 
+def _is_compile_error(output_summary: str) -> bool:
+    return bool(output_summary and _COMPILE_ERR_RE.search(output_summary))
+
+
 def _build_report(
     *,
     rtl_path: Path,
@@ -809,13 +998,18 @@ def _build_report(
     killed = sum(1 for item in mutant_entries if item["status"] == "KILLED")
     survived = sum(1 for item in mutant_entries if item["status"] == "SURVIVED")
     timeout_count = sum(1 for item in mutant_entries if item["status"] == "TIMEOUT")
+    compile_error_count = sum(
+        1 for item in mutant_entries if item["status"] == "COMPILE_ERROR"
+    )
     selected_count = len(selected)
+    # Compile-broken mutants are excluded from killed/evaluated so syntax failures never inflate kill_rate.
     evaluated = killed + survived + timeout_count
     kill_rate = (killed / evaluated) if evaluated else 0.0
     critical = [
         item
         for item in mutant_entries
         if item["operator"] in CRITICAL_OPERATORS
+        and item["status"] != "COMPILE_ERROR"
     ]
     critical_total = len(critical)
     critical_killed = sum(1 for item in critical if item["status"] == "KILLED")
@@ -832,6 +1026,7 @@ def _build_report(
         "killed": killed,
         "survived": survived,
         "timeout": timeout_count,
+        "compile_error": compile_error_count,
         "kill_rate": kill_rate,
         "critical_total": critical_total,
         "critical_killed": critical_killed,
@@ -1016,13 +1211,13 @@ def main(argv=None) -> int:
             )
             _write_text_exact(slot_file, mutated_text)
             sim_argv = build_sim_argv(args.sim_cmd, slot_file, work_dir)
-            status, returncode, _detail = _run_sim(
+            status, returncode, detail = _run_sim(
                 sim_argv, work_dir, args.timeout
             )
             if status == "TIMEOUT":
                 mapped = "TIMEOUT"
             elif status == "FAIL":
-                mapped = "KILLED"
+                mapped = "COMPILE_ERROR" if _is_compile_error(detail) else "KILLED"
             else:
                 mapped = "SURVIVED"
             entries.append(_public_mutant(mutant, mapped, returncode))
@@ -1069,7 +1264,7 @@ def main(argv=None) -> int:
             item
             for item in report["mutants"]
             if item["operator"] in CRITICAL_OPERATORS
-            and item["status"] != "KILLED"
+            and item["status"] not in ("KILLED", "COMPILE_ERROR")
         ]
         if critical_survivors:
             exit_code = 1

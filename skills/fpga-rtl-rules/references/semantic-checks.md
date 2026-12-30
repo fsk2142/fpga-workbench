@@ -22,7 +22,7 @@ python -B "<skill>/scripts/fpga_wb.py" doctor --semantic --json "<subsystem_or_m
 | `2` | `unresolved` | 缺少模块/stub/依赖（`UnknownModule`）或 manifest 声明的依赖路径不存在 |
 | `3` | `unavailable` | 无 `pyslang`、版本 < 12.3、Python < 3.11，或 M06 选项探针失败 |
 
-JSON 报告包含 `tool`、`profile: "semantic"`、`status`、`availability`（含 `pyslang` 版本或 `null`）、`summary`、`unresolved`、`missing_modules`、`findings` 以及按 `fsk_wb check` 约定组织的 `files[].rules[].findings[]`。
+JSON 报告包含 `tool`、`profile: "semantic"`、`status`、`availability`（含 `pyslang` 版本或 `null`）、`summary`、`unresolved`、`missing_modules`、`findings` 以及按 `fpga_wb check` 约定组织的 `files[].rules[].findings[]`。
 
 ## 2. 规则表
 
@@ -36,22 +36,22 @@ JSON 报告包含 `tool`、`profile: "semantic"`、`status`、`availability`（�
 | M06a | `serious` | Slang `seq-no-match` + 启动选项探针 | SVA 永假序列；选项注册失效记为 `unavailable` | [rtl-review.md](rtl-review.md) | 可豁免 |
 | M06b | `serious` | Slang `logical-op-parentheses` | 逻辑运算符优先级歧义 | [rtl-review.md](rtl-review.md) | 可豁免 |
 | M07 | `serious` | AST (`always_ff`) | 按复位极性识别的复位分支直接清零未打包存储阵列（名称以 `rst`/`reset`/`areset` 等结尾（可带前缀如 `i_rst_n`）才视为复位；`rst_cnt` 等以 `rst` 开头的普通计数信号不会误判） | [amd-resources.md](amd-resources.md) | 可豁免 |
-| M08 | `serious` | AST (`always_ff` + `negedge` 异步复位) | 乘法结果驱动同时在该复位分支被复位的寄存器，7-Series/UltraScale+ 无法吸收 MREG/PREG；常量/2 的幂乘法跳过；仅显式 Versal 前缀白名单 `xcvc`/`xcvm`/`xcvp`/`xcvh`/`xcve`/`xcvr`/`xcvs`/`xqvc`/`xqvm`/`xqvp`/`xqvh`/`xqve`/`xqvr`/`xqvs` 跳过（`xcvu*`、`xczu*`、`xcku*`、`xcau*` 不免除） | [p04_dsp_pipe.md](patterns/p04_dsp_pipe.md) | 可豁免 |
+| M08 | `serious` | AST (`always_ff` + `negedge`/`posedge` 异步复位) | 乘法结果（含经由同模块 `assign`/`always_comb` 传递的乘法源）驱动同时在该复位分支被复位的寄存器，7-Series/UltraScale+ 无法吸收 MREG/PREG；常量/2 的幂乘法跳过；仅显式 Versal 前缀白名单 `xcvc`/`xcvm`/`xcvp`/`xcvh`/`xcve`/`xcvr`/`xcvs`/`xqvc`/`xqvm`/`xqvp`/`xqvh`/`xqve`/`xqvr`/`xqvs` 跳过（`xcvu*`、`xczu*`、`xcku*`、`xcau*` 不免除） | [p04_dsp_pipe.md](patterns/p04_dsp_pipe.md) | 可豁免 |
 | M09 | `serious` | Slang `AnalysisManager` 驱动分析 | 同一变量/net 多驱动或重叠位段驱动；按基础符号名去重 | [rtl-constructs.md](rules/rtl-constructs.md) | 可豁免 |
-| M10 | `serious` | AST 组合依赖图 3 色 DFS | 模块内组合逻辑环路（忽略 `always_ff`；过程块按程序顺序处理并以同块已写忽略自反馈，排除 for 初始化/步进与循环局部变量；位切片前缀/移位链不误报；条件与 case 选择信号纳入依赖图） | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
-| M11 | `serious` | AST 组合依赖图可达性 | AXI/AXIS `valid` 组合依赖 `ready`（含 `if (ready) valid = ...` 条件读） | [p02_skid_buffer.md](patterns/p02_skid_buffer.md) | 可豁免 |
+| M10 | `serious` | AST 组合依赖图 3 色 DFS | 模块内组合逻辑环路（忽略 `always_ff`；过程块按程序顺序处理，`if`/`case` 采用分支交集（must-write）语义判定已写，排除 for 初始化/步进与循环局部变量；位切片前缀/移位链不误报；条件与 case 选择信号纳入依赖图） | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
+| M11 | `serious` | AST 组合依赖图可达性 | AXI/AXIS `valid` 组合依赖 `ready`（含 `if (ready) valid = ...` 条件读；多通道匹配自动剥离 `i_`/`o_` 前缀与 `tvalid`/`valid`/`tready`/`ready` 后缀） | [p02_skid_buffer.md](patterns/p02_skid_buffer.md) | 可豁免 |
 | M12 | `serious` / `review` | AST 枚举 FSM 状态图 | 枚举状态从复位不可达或无任何转移（陷阱态）；精确追踪 `always_ff` 实际次态变量，`default:` 目标优先于 `case` 前置 `next_state = state;` 自保持继承，显式空分支与未列出状态的可达自保持终端态降级为 `review`（`warning_level="info"`） | [p06_stream_vs_axi_fsm.md](patterns/p06_stream_vs_axi_fsm.md) | 可豁免 |
 | M13 | `serious` | AST (`always_comb` + `for`) | 循环体（含 `if`/`case` 条件与选择读）同时读写同一数组/向量，可能形成 O(N) 组合链 | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
 | M14 | `serious` | AST 参数求值 + Slang `range-width-oob` | `$clog2(...)` 结果为 `<= 0` 或非法/退化参数位宽 | [timing-and-architecture.md](timing-and-architecture.md) | 可豁免 |
-| M15 | `serious` / `review` | AST 加权组合深度 DAG（LUT6-eq） | 预综合组合逻辑深度 `D_max` 超过器件校准阈值：`> max(1.35×N_red, 22)` 为 `serious`；`> 1.10×N_green` 为 `review`（`warning_level="info"`）。并行树归约可通过，16 次串行 argmax 循环链会触发 | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
+| M15 | `serious` / `review` | AST 加权组合深度 DAG（LUT6-eq） | 预综合组合逻辑深度 `D_max`（含 `always_ff` RHS 及 `if`/`case` 控制条件锥，多比特一元归约按 $\lceil \log_6 W \rceil$ 计权）超过器件校准阈值：`> max(1.35×N_red, 22)` 为 `serious`；`> 1.10×N_green` 为 `review`（`warning_level="info"`） | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
 | M16 | `serious` | AST 输出端口组合锥 | 时序模块（含 `always_ff`）主输出端口的组合逻辑锥深度 `> 1.5` LUT6-eq，须在输出端寄存以切断跨模块组合路径 | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
 | M17a | `serious` | AST (`VariableSymbol` + `ElementSelect`/`BinaryExpression`) | 非循环 32 位 `int`/`integer` 变量作为数组下标或比较器操作数 | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
 | M17b | `serious` | AST (`BinaryExpression` shift) | `>= 64` 位向量配合 `>= 6` 位非常量动态移位（桶形移位器膨胀） | [p01_binary_tree.md](patterns/p01_binary_tree.md) | 可豁免 |
-| M18 | `serious` | AST (`always_ff` 单边/多边时钟域传播) | 至少检测到 2 个异步时钟域时，跨域路径未经过 XPM CDC/FIFO 宏或 `>= 2` 级单比特 `ASYNC_REG` 同步链；单边 `always_ff @(posedge i_clk)` 与多边 `EventListControl` 均支持 | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
+| M18 | `serious` | AST (`always_ff` 单边/多边时钟域传播) | 至少检测到 2 个异步时钟域时，跨域路径（含 `if`/`case` 控制条件读及子模块 `Out` 端口回传域）未经过 XPM CDC/FIFO 宏或 `>= 2` 级单比特 `ASYNC_REG` 同步链 | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
 | M19a | `serious` | AST (`ASYNC_REG` 属性宽度检查) | 多比特宽总线违规标注 `ASYNC_REG`（非 Gray 指针命名，且非合法 2–4 位单比特移位同步器） | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
-| M19b | `serious` | AST (`ASYNC_REG` 同步器首级前级检查) | 组合逻辑直接驱动 `ASYNC_REG` 同步链或移位同步器首级（CDC-10） | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
-| M19c | `serious` | AST (`ASYNC_REG` 同源跨链扇出检查) | 同一源时钟域寄存器扇出到同一目的域的 `>= 2` 条 `ASYNC_REG` 同步链（CDC-11） | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
-| M20 | `serious` / `review` | AST 复位域传播 | 异步复位源寄存器驱动无复位或不同异步复位的目标寄存器（RDC）；枚举 FSM 寄存器为 `serious`，普通数据寄存器为 `review`（`warning_level="info"`）；同步链/XPM 边界跳过 | [p11_multiclock_reset_seq_rdc.md](patterns/p11_multiclock_reset_seq_rdc.md) | 可豁免 |
+| M19b | `serious` | AST (`ASYNC_REG` 同步器首级前级检查) | 组合逻辑（含经由同模块 `assign`/`always_comb` 驱动的组合线）直接驱动 `ASYNC_REG` 同步链或移位同步器首级（CDC-10）；纯端口/寄存器线别名放行 | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
+| M19c | `serious` | AST (`ASYNC_REG` 同源跨链扇出检查) | 同一源时钟域寄存器扇出到同一目的域的 `>= 2` 条 `ASYNC_REG` 同步链或移位同步器（CDC-11） | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
+| M20 | `serious` / `review` | AST 复位域传播 | 异步复位源寄存器驱动无复位或不同异步复位的目标寄存器（含 `if`/`case` 控制条件读，RDC）；枚举 FSM 寄存器为 `serious`，普通数据寄存器为 `review`（`warning_level="info"`）；同步链/XPM 边界跳过 | [p11_multiclock_reset_seq_rdc.md](patterns/p11_multiclock_reset_seq_rdc.md) | 可豁免 |
 | M21 | `serious` | AST (`always_ff` + `SignalEventControl`/`EventListControl`) | 异步复位敏感表中的复位信号由同模块组合表达式生成（如 `assign arst_n = i_rst_n & ~soft_clr;`），存在毛刺误复位风险；单纯线别名或输入端口直连不报 | [p11_multiclock_reset_seq_rdc.md](patterns/p11_multiclock_reset_seq_rdc.md) | 可豁免 |
 | M22 | `serious` | Slang `AnalysisManager` `inferred-latch` | `always_comb` 过程赋值路径不完整被推断为锁存器（与 FPGAWorkbench `V10` 对齐，覆盖 `always_comb` 过程）；独立归类为 M22（不混入 M05） | [rtl-constructs.md](rules/rtl-constructs.md) | 可豁免 |
 | M23a | `serious` | Slang `shift-count-overflow` | 移位量超过操作数位宽 | [p05_div_round_sat.md](patterns/p05_div_round_sat.md) | 可豁免 |
@@ -104,7 +104,7 @@ manifest.semantic > manifest.deps 拓扑推导 > rtl/*.sv（及 .v）回退
 - `xpm_cdc.sv`：`xpm_cdc_single`、`xpm_cdc_array_single`、`xpm_cdc_gray`、`xpm_cdc_handshake`、`xpm_cdc_pulse`、`xpm_cdc_async_rst`、`xpm_cdc_sync_rst`
 - `xpm_fifo.sv`：`xpm_fifo_sync`、`xpm_fifo_async`、`xpm_fifo_axis`
 - `xpm_memory.sv`：`xpm_memory_spram`、`xpm_memory_sdpram`、`xpm_memory_tdpram`、`xpm_memory_sprom`
-- `unisim_prims.sv`：`BUFG`、`BUFGCE`、`BUFGCE_DIV`、`BUFGMUX`、`BUFGCTRL`、`BUFR`、`IBUF`、`OBUF`、`IOBUF`、`IBUFDS`、`OBUFDS`、`IDDR`、`ODDR`、`MMCME2_ADV`、`MMCME4_ADV`、`PLLE2_ADV`、`DSP48E1`、`DSP48E2`
+- `unisim_prims.sv`：`BUFG`、`BUFGCE`、`BUFGCE_DIV`、`BUFGMUX`、`BUFGCTRL`、`BUFR`、`BUFG_GT`、`BUFG_GT_SYNC`、`IBUF`、`OBUF`、`IOBUF`、`IBUFDS`、`OBUFDS`、`IOBUFDS`、`IBUFDS_GTE4`、`IDDR`、`ODDR`、`IDDRE1`、`ODDRE1`、`ISERDESE3`、`OSERDESE3`、`IDELAYCTRL`、`IDELAYE2`、`ODELAYE2`、`IDELAYE3`、`ODELAYE3`、`MMCME2_ADV`、`MMCME4_ADV`、`PLLE2_ADV`、`PLLE4_ADV`、`DSP48E1`、`DSP48E2`、`DSP58`
 
 扫描源码、`closure.incdirs` 下 `.svh`/`.vh`/`.sv` 以及源码与头文件中被 `include` 直接引用的头文件，只编译实际引用到的桩文件；`--no-amd-stubs` 可关闭。
 

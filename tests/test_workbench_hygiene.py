@@ -559,6 +559,257 @@ class WorkbenchHygieneTest(unittest.TestCase):
                 )
                 self.assertFalse((solo / "DEV_LOG.md").exists())
 
+    def test_sync_lint_parses_cdc_report_and_blocks_fake_pass(self):
+        sub = self.root / "cdc_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli(
+                "new", "--kind", "module", "--subsystem", str(sub), "--name", "cdc_ip",
+                "--clock", "i_clk=8",
+            ).returncode,
+            0,
+        )
+        mod = sub / "cdc_ip"
+        # Upgrade manifest to 2 clocks so cmd_sync_lint exercises multi-clock CDC report parsing
+        manifest_path = mod / ".fpga-workbench.json"
+        mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+        mdata["clocks"] = {"i_clk": 8, "i_clk_b": 5}
+        manifest_path.write_text(json.dumps(mdata), encoding="utf-8")
+        # Fake passing verif.md and synth.md so only CDC status determines overall verdict
+        (mod / "verif/verif.md").write_text(
+            "# cdc_ip — 验证与覆盖率报告\n\n- **结论**：PASS ｜ **日期**：2026-12-30 ｜ **工具**：QuestaSim\n",
+            encoding="utf-8",
+        )
+        (mod / "synth/synth.md").write_text(
+            "# cdc_ip — OOC 综合报告\n\n- **结论**：PASS ｜ **日期**：2026-12-30 ｜ **工具**：Vivado\n",
+            encoding="utf-8",
+        )
+        # 1) Missing cdc.rpt -> 待运行 & overall PARTIAL
+        self.assertEqual(self.run_cli("doc", "sync-lint", str(mod), "--check").returncode, 0)
+        lint1 = (mod / "spec/lint.md").read_text(encoding="utf-8")
+        self.assertIn("**总结论**：PARTIAL", lint1)
+        self.assertIn("| CDC 检查 | 待运行 |", lint1)
+
+        # 2) cdc.rpt with Unsafe > 0 -> FAIL & overall FAIL (no fake PASS!)
+        rpt_dir = mod / "synth/reports"
+        rpt_dir.mkdir(parents=True, exist_ok=True)
+        (rpt_dir / "cdc.rpt").write_text(
+            "| Source Clock | Dest Clock | Endpoints | Safe | Unsafe | Unknown |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| i_clk_a | i_clk_b | 10 | 8 | 2 | 0 |\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.run_cli("doc", "sync-lint", str(mod), "--check").returncode, 0)
+        lint2 = (mod / "spec/lint.md").read_text(encoding="utf-8")
+        self.assertIn("**总结论**：FAIL", lint2)
+        self.assertIn("| CDC 检查 | FAIL | Unsafe=2 / Unknown=0 |", lint2)
+
+        # 3) cdc.rpt with Unsafe=0 / Unknown=0 -> PASS & overall PASS
+        (rpt_dir / "cdc.rpt").write_text(
+            "| Source Clock | Dest Clock | Endpoints | Safe | Unsafe | Unknown |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| i_clk_a | i_clk_b | 10 | 10 | 0 | 0 |\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.run_cli("doc", "sync-lint", str(mod), "--check").returncode, 0)
+        lint3 = (mod / "spec/lint.md").read_text(encoding="utf-8")
+        self.assertIn("**总结论**：PASS", lint3)
+        self.assertIn("| CDC 检查 | PASS | Unsafe=0 / Unknown=0 |", lint3)
+
+    def test_doctor_d4_allows_positive_small_phase_shift_mcp(self):
+        sub = self.root / "mcp_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli(
+                "new", "--kind", "module", "--subsystem", str(sub), "--name", "mcp_ip",
+                "--clock", "i_clk_a=8", "--clock", "i_clk_b=8",
+            ).returncode,
+            0,
+        )
+        mod = sub / "mcp_ip"
+        xdc = mod / "synth/mcp_ip.xdc"
+        xdc.write_text(
+            xdc.read_text(encoding="utf-8")
+            + "\nset_multicycle_path 2 -setup -end -from [get_clocks i_clk_a] -to [get_clocks i_clk_b]\n"
+            + "set_multicycle_path 0 -hold -end -from [get_clocks i_clk_a] -to [get_clocks i_clk_b]\n",
+            encoding="utf-8",
+        )
+        res = self.run_cli("doctor", str(mod), "--skip-core", "--json")
+        payload = json.loads(res.stdout)
+        mcp_warns = [i for i in payload["issues"] if i["code"] == "D4" and "set_multicycle_path" in i["message"]]
+        self.assertEqual(mcp_warns, [], mcp_warns)
+
+    def test_doctor_d4_two_line_posedge_blocking_and_run_do_sva_check(self):
+        sub = self.root / "verif_d4_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli("new", "--kind", "module", "--subsystem", str(sub), "--name", "d4_ip", "--clock", "i_clk=8").returncode,
+            0,
+        )
+        mod = sub / "d4_ip"
+        # Scaffolded run.do must already include assertion count -fails check -> 0 SVA warnings
+        res_clean = self.run_cli("doctor", str(mod), "--skip-core", "--json")
+        clean_issues = json.loads(res_clean.stdout)["issues"]
+        self.assertFalse(
+            any(i["code"] == "D4" and "SVA 断言失败计数" in i["message"] for i in clean_issues),
+            clean_issues,
+        )
+
+        # Strip SVA fail check from run.do and inject 2-line posedge blocking drive into TB
+        (mod / "verif/run.do").write_text("onerror {quit -f -code 1}\nrun -all\nquit -f -code 0\n", encoding="utf-8")
+        (mod / "verif/tb_bad_drive.sv").write_text(
+            "module tb_bad;\n"
+            "  task automatic drive_one();\n"
+            "    @(posedge i_clk);\n"
+            "    i_valid = 1'b1;\n"
+            "  endtask\n"
+            "endmodule\n",
+            encoding="utf-8",
+        )
+        res_bad = self.run_cli("doctor", str(mod), "--skip-core", "--json")
+        bad_issues = json.loads(res_bad.stdout)["issues"]
+        self.assertTrue(
+            any(i["code"] == "D4" and "SVA 断言失败计数" in i["message"] for i in bad_issues),
+            bad_issues,
+        )
+        self.assertTrue(
+            any(i["code"] == "D4" and i["severity"] == "ERROR" and "阻塞赋值" in i["message"] for i in bad_issues),
+            bad_issues,
+        )
+
+    def test_v040_doc_ooc_d4_and_deps_sha256_gates(self):
+        import workbench_doc
+        import workbench_ooc_gate
+
+        # 1) Dynamic MREG/PREG column lookup in DSP preliminary mapping table (shifted column order)
+        log_path = self.root / "shifted_dsp.log"
+        log_path.write_text(
+            "DSP: Preliminary Mapping Report\n"
+            "| Module | ExtraCol | Mapping | MREG | PREG |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| u_mul | foo | A*B | 0 | 1 |\n"
+            "Report End\n",
+            encoding="utf-8",
+        )
+        audit = workbench_doc.parse_ooc_audit_findings(self.root, log_path)
+        self.assertEqual(audit["dsp_no_mreg_or_preg"], 1)
+
+        # 2) OOC gate device_sites aligns with UG949 Table 17 with zero 2x split on US+ CLB rows
+        util_txt = "| CLB | 50 | 0 | 4000 | 1.25 |\n| CLB LUTs | 100 | 0 | 32000 | 0.31 |\n| CLB Registers | 500 | 0 | 64000 | 0.78 |\n"
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_txt, "7series")["device_sites"], 8000)
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_txt, "ultrascale_plus")["device_sites"], 8000)
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_txt, "versal")["device_sites"], 1000)
+        util_clb_only = "| CLB | 50 | 0 | 4000 | 1.25 |\n"
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_clb_only, "ultrascale_plus")["device_sites"], 8000)
+        util_luts_only = "| CLB LUTs | 100 | 0 | 32000 | 0.31 |\n"
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_luts_only, "ultrascale_plus")["device_sites"], 8000)
+        self.assertEqual(workbench_ooc_gate._parse_utilization_text(util_luts_only, "versal")["device_sites"], 1000)
+        # UG906 2026.2 blocking rules include CDC-14, TIMING-42, TIMING-54, TIMING-56
+        for rid in ("CDC-14", "TIMING-42", "TIMING-54", "TIMING-56"):
+            self.assertIn(rid, workbench_doc._OOC_BLOCKING_IDS)
+        self.assertIn("TIMING-42", workbench_doc._BOARD_METHODOLOGY_BLOCKING_IDS)
+
+        # 2b) RQA parser & Last Mile readiness in cmd_update_impl
+        rqa_file = self.root / "rqa_test.rpt"
+        rqa_file.write_text("| Assessment Score | 4 |\n", encoding="utf-8")
+        self.assertEqual(workbench_doc.parse_rqa_report(rqa_file), {"score": 4})
+
+        # 2c) D4 set_bus_skew without set_max_delay -datapath_only, TIMING-42 get_pins, and TB output-sampling exemption
+        sub_xdc = self.root / "v040_xdc_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub_xdc)).returncode, 0)
+        self.assertEqual(
+            self.run_cli(
+                "new", "--kind", "module", "--subsystem", str(sub_xdc), "--name", "bus_ip",
+                "--clock", "i_clk_a=8", "--clock", "i_clk_b=5",
+            ).returncode,
+            0,
+        )
+        bmod = sub_xdc / "bus_ip"
+        bxdc = bmod / "synth/bus_ip.xdc"
+        bxdc.write_text(
+            bxdc.read_text(encoding="utf-8") + "\nset_bus_skew -from [get_cells a] -to [get_cells b] 4.0\n",
+            encoding="utf-8",
+        )
+        (bmod / "verif/tb_sample_ok.sv").write_text(
+            "module tb_ok;\n"
+            "  task automatic sample_out(output logic [7:0] obs);\n"
+            "    @(posedge i_clk_a);\n"
+            "    obs = o_tdata;\n"
+            "  endtask\n"
+            "endmodule\n",
+            encoding="utf-8",
+        )
+        b_issues = json.loads(self.run_cli("doctor", str(bmod), "--skip-core", "--json").stdout)["issues"]
+        self.assertTrue(any(i["code"] == "D4" and "set_bus_skew" in i["message"] for i in b_issues), b_issues)
+        self.assertFalse(any(i["code"] == "D4" and "阻塞赋值" in i["message"] for i in b_issues), b_issues)
+
+        bxdc.write_text(
+            bxdc.read_text(encoding="utf-8") + "\nset_max_delay -datapath_only 4.0 -from [get_pins u_a/Q] -to [get_cells u_b]\n",
+            encoding="utf-8",
+        )
+        b_issues2 = json.loads(self.run_cli("doctor", str(bmod), "--skip-core", "--json").stdout)["issues"]
+        self.assertTrue(any(i["code"] == "D4" and "TIMING-42" in i["message"] for i in b_issues2), b_issues2)
+
+        # 3) D4 multi-clock set_max_delay missing -datapath_only & XPM run_synth.tcl missing auto_detect_xpm
+        sub = self.root / "v040_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli("new", "--kind", "module", "--subsystem", str(sub), "--name", "dep_pkg", "--clock", "i_clk=8").returncode,
+            0,
+        )
+        dep_dir = sub / "dep_pkg"
+        dep_m = json.loads((dep_dir / ".fpga-workbench.json").read_text(encoding="utf-8"))
+        dep_m["is_package"] = True
+        (dep_dir / ".fpga-workbench.json").write_text(json.dumps(dep_m, indent=2), encoding="utf-8")
+        (dep_dir / "rtl/dep_pkg.sv").write_text("package dep_pkg;\n  localparam int W = 8;\nendpackage\n", encoding="utf-8")
+
+        self.assertEqual(
+            self.run_cli(
+                "new", "--kind", "module", "--subsystem", str(sub), "--name", "cdc_ip",
+                "--clock", "i_clk_a=8", "--clock", "i_clk_b=5",
+            ).returncode,
+            0,
+        )
+        mod = sub / "cdc_ip"
+        mod_m = json.loads((mod / ".fpga-workbench.json").read_text(encoding="utf-8"))
+        mod_m["deps"] = ["dep_pkg"]
+        (mod / ".fpga-workbench.json").write_text(json.dumps(mod_m, indent=2), encoding="utf-8")
+        (mod / "rtl/cdc_ip.sv").write_text(
+            "module cdc_ip(input logic i_clk_a, input logic i_clk_b, input logic i_d, output logic o_q);\n"
+            "  xpm_cdc_single u_s(.src_clk(i_clk_a), .src_in(i_d), .dest_clk(i_clk_b), .dest_out(o_q));\n"
+            "endmodule\n",
+            encoding="utf-8",
+        )
+        xdc = mod / "synth/cdc_ip.xdc"
+        xdc.write_text(
+            xdc.read_text(encoding="utf-8") + "\nset_max_delay 5.0 -from [get_clocks i_clk_a] -to [get_clocks i_clk_b]\n",
+            encoding="utf-8",
+        )
+        tcl = mod / "synth/run_synth.tcl"
+        tcl.write_text(tcl.read_text(encoding="utf-8").replace("auto_detect_xpm", "noop_removed"), encoding="utf-8")
+
+        # Sync lint records deps_sha256, then mutating dep_pkg triggers D6 stale warning
+        self.assertEqual(self.run_cli("doc", "sync-lint", str(mod)).returncode, 0)
+        self.assertIn("deps_sha256:", (mod / "spec/lint.md").read_text(encoding="utf-8"))
+        (dep_dir / "rtl/dep_pkg.sv").write_text("package dep_pkg;\n  localparam int W = 16;\nendpackage\n", encoding="utf-8")
+
+        res = self.run_cli("doctor", str(mod), "--skip-core", "--json")
+        issues = json.loads(res.stdout)["issues"]
+        self.assertTrue(any(i["code"] == "D4" and "-datapath_only" in i["message"] for i in issues), issues)
+        self.assertTrue(any(i["code"] == "D4" and "auto_detect_xpm" in i["message"] for i in issues), issues)
+        self.assertTrue(any(i["code"] == "D6" and "deps_sha256" in i["message"] for i in issues), issues)
+
+        # 4) V32a / V35a / V35b / V35c checker messages must NOT contain stale WAIVE hints
+        check_dir = PLUGIN / "skills/fpga-rtl-rules/tools/format_tidy/fpga_rtl_format_check"
+        for rule_file in (
+            "fpga_rtl_format_check_construct_v32a.py",
+            "fpga_rtl_format_check_construct_v35a.py",
+            "fpga_rtl_format_check_construct_v35b.py",
+            "fpga_rtl_format_check_construct_v35c.py",
+        ):
+            txt = (check_dir / rule_file).read_text(encoding="utf-8")
+            self.assertNotIn("// WAIVE[", txt, rule_file)
+
 
 if __name__ == "__main__":
     unittest.main()

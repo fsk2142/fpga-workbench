@@ -3247,6 +3247,379 @@ endmodule
             report_s["unresolved"],
         )
 
+    def test_p0_p1_engine_hardening_cdc_rdc_m08_m10_m11_m15_and_stubs(self):
+        # 1) M18 via if() condition in always_ff
+        mod_m18_cond = self.make_module(
+            "p0_m18_cond",
+            """module top(
+    input logic i_clk_a,
+    input logic i_clk_b,
+    input logic i_d,
+    output logic o_q
+);
+    logic req_a;
+    always_ff @(posedge i_clk_a) req_a <= i_d;
+    always_ff @(posedge i_clk_b) begin
+        if (req_a) o_q <= 1'b1;
+        else       o_q <= 1'b0;
+    end
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_m18_cond)
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M18"), rep["findings"])
+
+        # 2) M18 via child Out port domain propagation back to parent
+        mod_m18_child = self.make_module(
+            "p0_m18_child",
+            """module child_tx(input logic i_clk, input logic i_d, output logic o_flag);
+    always_ff @(posedge i_clk) o_flag <= i_d;
+endmodule
+module top(input logic i_clk_a, input logic i_clk_b, input logic i_d, output logic o_q);
+    logic tx_flag;
+    child_tx u_tx(.i_clk(i_clk_a), .i_d(i_d), .o_flag(tx_flag));
+    always_ff @(posedge i_clk_b) o_q <= tx_flag;
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_m18_child)
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M18"), rep["findings"])
+
+        # 3) M20 RDC via if() condition
+        mod_m20_cond = self.make_module(
+            "p0_m20_cond",
+            """module top(input logic i_clk, input logic i_arst_n, input logic i_d, output logic o_q);
+    logic flag_arst;
+    always_ff @(posedge i_clk or negedge i_arst_n) begin
+        if (!i_arst_n) flag_arst <= 1'b0;
+        else           flag_arst <= i_d;
+    end
+    always_ff @(posedge i_clk) begin
+        if (flag_arst) o_q <= 1'b1;
+        else           o_q <= 1'b0;
+    end
+endmodule
+""",
+        )
+        _rc, rep = run_semantic(self.base, mod_m20_cond)
+        self.assertTrue(self.find_rule(rep, "M20"), rep["findings"])
+
+        # 4) M11 strips i_/o_ prefix in multi-channel modules
+        mod_m11 = self.make_module(
+            "p1_m11_prefix",
+            """module top(
+    input  logic i_data_ready,
+    output logic o_data_valid,
+    input  logic i_cfg_ready,
+    output logic o_cfg_valid
+);
+    assign o_data_valid = i_data_ready;
+    assign o_cfg_valid  = 1'b0;
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_m11, "--quick")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M11"), rep["findings"])
+
+        # 5) M10 uses must-write branch intersection (if without else + self-read = loop)
+        mod_m10 = self.make_module(
+            "p1_m10_inter",
+            """module top(input logic i_sel, input logic [3:0] i_a, output logic [3:0] o_y);
+    logic [3:0] x;
+    always_comb begin
+        if (i_sel) x = i_a;
+        x = x + 4'd1;
+    end
+    assign o_y = x;
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_m10, "--quick")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M10"), rep["findings"])
+
+        # 6) M08 detects posedge high-active async reset and multiplier via assign
+        mod_m08 = self.make_module(
+            "p1_m08_pos",
+            """module top(
+    input  logic        i_clk,
+    input  logic        i_rst,
+    input  logic [15:0] i_a,
+    input  logic [15:0] i_b,
+    output logic [31:0] o_p
+);
+    logic [31:0] prod_w;
+    assign prod_w = i_a * i_b;
+    always_ff @(posedge i_clk or posedge i_rst) begin
+        if (i_rst) o_p <= 32'd0;
+        else       o_p <= prod_w;
+    end
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+        )
+        rc, rep = run_semantic(self.base, mod_m08, "--quick")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M08"), rep["findings"])
+
+        # 7) M19b traces combinational logic across assign into ASYNC_REG head
+        mod_m19b = self.make_module(
+            "p1_m19b_assign",
+            """module top(input logic i_clk_a, input logic i_clk_b, input logic i_a, input logic i_b, output logic o_q);
+    logic r_a, r_b, comb_w;
+    (* ASYNC_REG = "TRUE" *) logic s_meta;
+    (* ASYNC_REG = "TRUE" *) logic s_sync;
+    always_ff @(posedge i_clk_a) begin r_a <= i_a; r_b <= i_b; end
+    assign comb_w = r_a & r_b;
+    always_ff @(posedge i_clk_b) begin s_meta <= comb_w; s_sync <= s_meta; end
+    assign o_q = s_sync;
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_m19b)
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M19b"), rep["findings"])
+
+        # 8) M19c covers shift-register synchronizers fanning out from same source FF
+        mod_m19c = self.make_module(
+            "p1_m19c_shift",
+            """module top(input logic i_clk_a, input logic i_clk_b, input logic i_d, output logic o_q0, output logic o_q1);
+    logic src_ff;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] sync_a;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] sync_b;
+    always_ff @(posedge i_clk_a) src_ff <= i_d;
+    always_ff @(posedge i_clk_b) begin
+        sync_a <= {sync_a[0], src_ff};
+        sync_b <= {sync_b[0], src_ff};
+    end
+    assign o_q0 = sync_a[1];
+    assign o_q1 = sync_b[1];
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_m19c)
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M19c"), rep["findings"])
+
+        # 9) xpm_cdc_handshake UG974 8-port stub passes; nonexistent .src_rst fails M05
+        mod_xpm_ok = self.make_module(
+            "p0_xpm_hsk_ok",
+            """module top(
+    input logic i_clk_a, input logic i_clk_b, input logic [7:0] i_d,
+    input logic i_send, input logic i_ack,
+    output logic o_rcv, output logic o_req, output logic [7:0] o_d
+);
+    xpm_cdc_handshake #(.DEST_EXT_HSK(1), .WIDTH(8)) u_hsk (
+        .src_clk(i_clk_a), .src_in(i_d), .src_send(i_send), .src_rcv(o_rcv),
+        .dest_clk(i_clk_b), .dest_ack(i_ack), .dest_req(o_req), .dest_out(o_d)
+    );
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_xpm_ok, "--quick")
+        self.assertEqual(rc, 0, rep)
+
+        mod_xpm_bad = self.make_module(
+            "p0_xpm_hsk_bad",
+            """module top(
+    input logic i_clk_a, input logic i_clk_b, input logic i_rst,
+    input logic [7:0] i_d, input logic i_send, input logic i_ack,
+    output logic o_rcv, output logic o_req, output logic [7:0] o_d
+);
+    xpm_cdc_handshake #(.DEST_EXT_HSK(1), .WIDTH(8)) u_hsk (
+        .src_clk(i_clk_a), .src_rst(i_rst), .src_in(i_d), .src_send(i_send), .src_rcv(o_rcv),
+        .dest_clk(i_clk_b), .dest_ack(i_ack), .dest_req(o_req), .dest_out(o_d)
+    );
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_xpm_bad, "--quick")
+        self.assertNotEqual(rc, 0, rep)
+        self.assertTrue(self.find_rule(rep, "M05"), rep["findings"])
+
+        # 10) M15 counts always_ff if() condition depth and wide unary reduction weight
+        mod_m15 = self.make_module(
+            "p1_m15_ff_cond",
+            """module top(
+    input  logic         i_clk,
+    input  logic [127:0] i_a,
+    input  logic [127:0] i_b,
+    input  logic [127:0] i_c,
+    output logic         o_q
+);
+    logic [127:0] w1, w2, w3, w4, w5, w6;
+    assign w1 = (i_a + i_b) ^ (i_b + i_c);
+    assign w2 = (w1 + i_a) ^ (w1 + i_c);
+    assign w3 = (w2 + i_b) ^ (w2 + i_a);
+    assign w4 = (w3 + i_c) ^ (w3 + i_b);
+    assign w5 = (w4 + i_a) ^ (w4 + i_c);
+    assign w6 = (w5 + i_b) ^ (w5 + i_a);
+    always_ff @(posedge i_clk) begin
+        if (^w6) o_q <= 1'b1;
+        else     o_q <= 1'b0;
+    end
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+            manifest_extra={"clocks": {"i_clk": 3.0}},
+        )
+        _rc15, rep15 = run_semantic(self.base, mod_m15, "--rules", "M15")
+        self.assertTrue(self.find_rule(rep15, "M15"), rep15["findings"])
+
+        # 11) Expanded UltraScale+ / Versal UNISIM stubs elaborate cleanly
+        mod_us = self.make_module(
+            "p1_us_stubs",
+            """module top(
+    input  logic i_clk, input logic i_cb, input logic i_d, input logic i_rst,
+    input  logic i_ib, input logic i_t, inout wire io_p, inout wire io_n,
+    output logic o_q1, output logic o_q2, output logic o_oq, output logic [7:0] o_ser
+);
+    logic g_clk, g_ce, g_clr, o_gt, o_div2, o_io;
+    IDDRE1 u_iddr(.Q1(o_q1), .Q2(o_q2), .C(i_clk), .CB(i_cb), .D(i_d), .R(i_rst));
+    ODDRE1 u_oddr(.Q(o_oq), .C(i_clk), .D1(i_d), .D2(i_d), .SR(i_rst));
+    ISERDESE3 u_is(.Q(o_ser), .CLK(i_clk), .CLK_B(i_cb), .CLKDIV(i_clk), .D(i_d), .RST(i_rst));
+    OSERDESE3 u_os(.OQ(), .T_OUT(), .CLK(i_clk), .CLKDIV(i_clk), .D(o_ser), .RST(i_rst), .T(1'b0));
+    BUFG_GT_SYNC u_gts(.CESYNC(g_ce), .CLRSYNC(g_clr), .CE(1'b1), .CLK(i_clk), .CLR(i_rst));
+    BUFG_GT u_gt(.O(g_clk), .CE(g_ce), .CEMASK(1'b0), .CLR(g_clr), .CLRMASK(1'b0), .DIV(3'b000), .I(i_clk));
+    IBUFDS_GTE4 u_ib(.O(o_gt), .ODIV2(o_div2), .CEB(1'b0), .I(i_clk), .IB(i_ib));
+    IOBUFDS u_iob(.O(o_io), .IO(io_p), .IOB(io_n), .I(i_d), .T(i_t));
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+        )
+        rc, rep = run_semantic(self.base, mod_us, "--quick", "--rules", "M05")
+        self.assertEqual(rc, 0, rep)
+
+    def test_v040_ast_blindspot_fixes(self):
+        # 1) M20 propagates async-reset source register across 1-hop combinational assign
+        mod_m20_comb = self.make_module(
+            "v040_m20_comb",
+            """module top(input logic i_clk, input logic i_arst_n, input logic i_d, output logic o_q);
+    logic src_q;
+    logic comb_w;
+    always_ff @(posedge i_clk or negedge i_arst_n) begin
+        if (!i_arst_n) src_q <= 1'b0;
+        else           src_q <= i_d;
+    end
+    assign comb_w = src_q & i_d;
+    always_ff @(posedge i_clk) begin
+        o_q <= comb_w;
+    end
+endmodule
+""",
+        )
+        _rc, rep = run_semantic(self.base, mod_m20_comb, "--rules", "M20")
+        self.assertTrue(self.find_rule(rep, "M20"), rep["findings"])
+
+        # 2) M21 catches 2-hop combinational async reset and Verilog-2001 always block
+        mod_m21_2hop = self.make_module(
+            "v040_m21_2hop",
+            """module top(input logic i_clk, input logic i_rst_n, input logic i_en, input logic i_d, output logic o_q);
+    logic w1, w2;
+    assign w1 = i_rst_n & i_en;
+    assign w2 = w1;
+    always @(posedge i_clk or negedge w2) begin
+        if (!w2) o_q <= 1'b0;
+        else     o_q <= i_d;
+    end
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_m21_2hop, "--rules", "M21")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M21"), rep["findings"])
+
+        # 3) M24 relational inequality flags (a + b) > thresh (review) but NOT cnt + 1 < DEPTH or widened {1'b0, a}
+        mod_m24_rel = self.make_module(
+            "v040_m24_rel",
+            """module top(input logic [7:0] i_a, input logic [7:0] i_b, input logic [7:0] i_th, output logic o_bad, output logic o_ok1, output logic o_ok2);
+    assign o_bad = (i_a + i_b) > i_th;
+    assign o_ok1 = (i_a + 8'd1) < i_th;
+    assign o_ok2 = ({1'b0, i_a} + {1'b0, i_b}) > {1'b0, i_th};
+endmodule
+""",
+        )
+        _rc, rep = run_semantic(self.base, mod_m24_rel, "--rules", "M24")
+        m24_hits = self.find_rule(rep, "M24")
+        self.assertEqual(len(m24_hits), 1, m24_hits)
+        self.assertEqual(m24_hits[0]["status"], "review")
+
+        # 4) M25 catches inverted polarity / OR bypass on active-low reset while passing proper i_rst_n &&
+        mod_m25_bad = self.make_module(
+            "v040_m25_bad",
+            """module top(input logic i_clk, input logic i_rst_n, input logic i_rdy, output logic o_tready);
+    logic r_q;
+    always_ff @(posedge i_clk) begin
+        if (!i_rst_n) r_q <= 1'b0;
+        else          r_q <= i_rdy;
+    end
+    assign o_tready = !i_rst_n || (r_q & i_rdy);
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_m25_bad, "--rules", "M25")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M25"), rep["findings"])
+
+        mod_m25_ok = self.make_module(
+            "v040_m25_ok",
+            """module top(input logic i_clk, input logic i_rst_n, input logic i_rdy, output logic o_tready);
+    logic r_q;
+    always_ff @(posedge i_clk) begin
+        if (!i_rst_n) r_q <= 1'b0;
+        else          r_q <= i_rdy;
+    end
+    assign o_tready = i_rst_n && (r_q & i_rdy);
+endmodule
+""",
+        )
+        rc, rep = run_semantic(self.base, mod_m25_ok, "--rules", "M25")
+        self.assertEqual(rc, 0, rep)
+
+        # 5) Remaining 5 UltraScale+ high-speed UNISIM stubs elaborate cleanly
+        mod_us5 = self.make_module(
+            "v040_us_5stubs",
+            """module top(input logic i_clk, input logic i_rst, input logic i_d, output logic [7:0] o_q, output logic o_tx);
+    RX_BITSLICE u_rx(.Q(o_q), .CLK(i_clk), .DATAIN(i_d), .RST(i_rst));
+    TX_BITSLICE u_tx(.O(o_tx), .CLK(i_clk), .D(o_q), .RST(i_rst));
+    BITSLICE_CONTROL u_bc(.REFCLK(i_clk), .RST(i_rst));
+    GTYE4_COMMON u_gc(.GTREFCLK00(i_clk));
+    GTYE4_CHANNEL u_gch(.TXUSRCLK(i_clk), .RXUSRCLK(i_clk));
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+        )
+        rc, rep = run_semantic(self.base, mod_us5, "--quick", "--rules", "M05")
+        self.assertEqual(rc, 0, rep)
+
+        # 6) Sibling submodule output domain propagates to downstream sibling submodule input (M18)
+        mod_sib = self.make_module(
+            "v040_sibling_cdc",
+            """module sib_a(input logic i_clk_a, input logic i_d, output logic o_q);
+    always_ff @(posedge i_clk_a) o_q <= i_d;
+endmodule
+module sib_b(input logic i_clk_b, input logic i_d, output logic o_q);
+    always_ff @(posedge i_clk_b) o_q <= i_d;
+endmodule
+module top(input logic i_clk_a, input logic i_clk_b, input logic i_d, output logic o_q);
+    logic mid;
+    sib_a u_a(.i_clk_a(i_clk_a), .i_d(i_d), .o_q(mid));
+    sib_b u_b(.i_clk_b(i_clk_b), .i_d(mid), .o_q(o_q));
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk_a": 10.0, "i_clk_b": 7.0}},
+        )
+        rc, rep = run_semantic(self.base, mod_sib, "--rules", "M18")
+        self.assertEqual(rc, 1, rep)
+        self.assertTrue(self.find_rule(rep, "M18"), rep["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

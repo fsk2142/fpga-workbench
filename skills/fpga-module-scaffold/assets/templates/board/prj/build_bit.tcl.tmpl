@@ -56,6 +56,8 @@ catch { report_methodology -file [file join $RPT_DIR methodology_impl.rpt] }
 catch { report_cdc -details -file [file join $RPT_DIR cdc_impl.rpt] }
 catch { report_bus_skew -file [file join $RPT_DIR bus_skew_impl.rpt] }
 catch { report_io -format xml -file [file join $RPT_DIR io_impl.xml] }
+catch { report_qor_assessment -file [file join $RPT_DIR rqa_impl.rpt] }
+catch { report_qor_suggestions -file [file join $RPT_DIR rqs_impl.rpt] }
 catch {
     set dbg_fp [open [file join $RPT_DIR debug_audit_impl.rpt] w]
     set dbg_cores [llength [get_debug_cores -quiet]]

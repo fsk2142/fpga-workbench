@@ -71,6 +71,7 @@ def run_est_pregate(
     build_root: Path | None,
     part: str | None = None,
     allow_high_risk: bool = False,
+    soft_high_risk: bool = False,
 ) -> int:
     """Run Verilator + Yosys pre-gate with content-hash cache; return 0 to continue, 1 to block."""
     tools = est_timing.discover_tools()
@@ -91,7 +92,11 @@ def run_est_pregate(
             if post_key == cache_key and est_timing.should_cache_report(report):
                 write_est_cache(build_root, cache_key, report)
 
-    verdict = est_timing.evaluate_pregate(report, allow_high_risk=allow_high_risk)
+    verdict = est_timing.evaluate_pregate(
+        report,
+        allow_high_risk=allow_high_risk,
+        soft_high_risk=soft_high_risk,
+    )
     _print_est_verdict(verdict, cached=from_cache)
     return 1 if verdict.get("action") == "block" else 0
 
@@ -155,6 +160,7 @@ def cmd_sim(args) -> int:
                 build_root=build_root,
                 part=None,
                 allow_high_risk=bool(getattr(args, "allow_high_risk", False)),
+                soft_high_risk=True,
             )
             if pregate_rc != 0:
                 return pregate_rc

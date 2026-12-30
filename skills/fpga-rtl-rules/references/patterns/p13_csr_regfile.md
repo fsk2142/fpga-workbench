@@ -13,7 +13,7 @@
 | **未映射地址响应** | 参数 `UNMAPPED_SLVERR=1` 返回 `SLVERR`，`=0` 返回 `OKAY` 且读回 `0`（DECERR 仅归互连默认从机） | 漏回 `BVALID/RVALID` 导致总线永久挂死，或从机越权返回 DECERR |
 | **饱和统计计数** | 到达全 1 上限即锁定不再回绕（`cnt64 != '1`） | 位数溢出回绕归零，长期运行累积故障被掩盖 |
 
-- 协议前提：AMBA AXI4-Lite 合法允许从机等待 `AWVALID && WVALID` 同时到达后再置位 `AWREADY/WREADY`；`BVALID/RVALID` 严禁组合依赖 `BREADY/RREADY`。
+- 协议前提：AMBA AXI4-Lite 从机高频场景（≥200 MHz）推荐用 1-bit `aw_seen`/`w_seen` 分别锁存 AW 与 W（避免 `awready/wready` 组合依赖 `awvalid && wvalid` 拉长跨互连路径；低频简单从机允许同拍合收）；`BVALID/RVALID` 严禁组合依赖 `BREADY/RREADY`。地址译码统一采用局部字偏移 `s_axil_awaddr[LOCAL_AW-1:2]`，避免挂接 SmartConnect/Interconnect 后因高位基址或低 2 位非零失配。
 - 跨异步域提交：本卡仅覆盖同域 Shadow 切换；跨时钟域原子提交直接衔接 P10 的 4 相握手/XPM CDC，禁止裸跨域采样多比特配置；全部控制/状态寄存器同步低有效复位。
 
 ## 2. 最小骨架（片段）
@@ -23,107 +23,78 @@
 ```systemverilog
 // 落盘前先执行 fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register 生成标准十节骨架，再迁入本单驱动核心片段
 // 参数说明：UNMAPPED_SLVERR=1 未映射地址返回 SLVERR，=0 返回 OKAY 且读回 0
-localparam logic [ADDR_W-1:0] ADDR_CTRL   = ADDR_W'('h00);
-localparam logic [ADDR_W-1:0] ADDR_STAT   = ADDR_W'('h04);
-localparam logic [ADDR_W-1:0] ADDR_CFG    = ADDR_W'('h08);
-localparam logic [ADDR_W-1:0] ADDR_CNT_LO = ADDR_W'('h10);
-localparam logic [ADDR_W-1:0] ADDR_CNT_HI = ADDR_W'('h14);
-// AXI4-Lite 合法前提：可等 AWVALID 与 WVALID 同拍到达再置 READY；
-// BVALID/RVALID 只由寄存器驱动，严禁组合依赖 READY（满足 M11）。
-assign wr_fire = i_rst_n && s_axil_awvalid && s_axil_wvalid && (!bvalid_out);
-assign rd_fire = i_rst_n && s_axil_arvalid && (!rvalid_out);
-assign s_axil_awready = wr_fire;
-assign s_axil_wready  = wr_fire;
-assign s_axil_arready = rd_fire;
+// 地址译码仅匹配局部字偏移 [LOCAL_AW-1:2]，避免高位基址或低 2 位非零访问失配
+localparam int unsigned WORD_AW = LOCAL_AW - 2;
+localparam logic [WORD_AW-1:0] WORD_CTRL = WORD_AW'('h0), WORD_STAT = WORD_AW'('h1);
+localparam logic [WORD_AW-1:0] WORD_CFG  = WORD_AW'('h2), WORD_CNT_LO = WORD_AW'('h4), WORD_CNT_HI = WORD_AW'('h5);
+logic aw_seen, w_seen;
+logic [WORD_AW-1:0] aw_word_lat, wr_word, rd_word;
+logic [31:0] w_data_lat, wr_data;
+logic [3:0]  w_strb_lat, wr_strb;
+// AW/W 解耦收口：分别锁存先到通道，ready 不组合依赖对方 valid（低频简单从机可退化为同拍合收）
+assign s_axil_awready = i_rst_n && (!aw_seen) && (!bvalid_out);
+assign s_axil_wready  = i_rst_n && (!w_seen) && (!bvalid_out);
+assign s_axil_arready = i_rst_n && (!rvalid_out);
+assign aw_fire        = s_axil_awvalid && s_axil_awready;
+assign w_fire         = s_axil_wvalid && s_axil_wready;
+assign wr_fire        = (aw_seen || aw_fire) && (w_seen || w_fire) && (!bvalid_out);
+assign rd_fire        = s_axil_arvalid && s_axil_arready;
+assign wr_word        = aw_seen ? aw_word_lat : s_axil_awaddr[LOCAL_AW-1:2];
+assign wr_data        = w_seen  ? w_data_lat  : s_axil_wdata;
+assign wr_strb        = w_seen  ? w_strb_lat  : s_axil_wstrb;
+assign rd_word        = s_axil_araddr[LOCAL_AW-1:2];
+// CTRL: AW/W 先到标志、W1C 硬件优先、W1P 自清、Shadow 提交、64 位快照与响应通道（同复位策略共享）
+always_ff @( posedge i_clk ) begin
+    if ( !i_rst_n ) begin
+        aw_seen <= 1'b0; w_seen <= 1'b0; irq_stat <= 32'h0; start_pulse <= 1'b0;
+        shadow_cfg <= 32'h0; shadow_dirty <= 1'b0; active_cfg <= 32'h0;
+        cnt64 <= 64'h0; cnt64_hi_snap <= 32'h0;
+        bvalid_out <= 1'b0; bresp_out <= 2'b00; rvalid_out <= 1'b0; rresp_out <= 2'b00; rdata_out <= 32'h0;
+    end else begin
+        if ( wr_fire ) begin aw_seen <= 1'b0; w_seen <= 1'b0; end
+        else begin
+            if ( aw_fire ) begin aw_seen <= 1'b1; end
+            if ( w_fire  ) begin w_seen  <= 1'b1; end
+        end
+        irq_stat    <= (irq_stat & (~w1c_clr_mask)) | i_hw_evt_set;
+        start_pulse <= wr_fire && (wr_word == WORD_CTRL) && wr_strb[0] && wr_data[0];
+        if ( wr_fire && (wr_word == WORD_CFG) ) begin
+            shadow_cfg <= (shadow_cfg & (~wr_bit_mask)) | (wr_data & wr_bit_mask);
+        end
+        if ( wr_fire && (wr_word == WORD_CTRL) && wr_strb[0] && wr_data[1] ) begin shadow_dirty <= 1'b1; end
+        else if ( i_frame_sof && shadow_dirty ) begin shadow_dirty <= 1'b0; end
+        if ( i_frame_sof && shadow_dirty ) begin active_cfg <= shadow_cfg; end
+        if ( i_evt_inc && (cnt64 != 64'hFFFF_FFFF_FFFF_FFFF) ) begin cnt64 <= cnt64 + 64'd1; end
+        if ( rd_fire && (rd_word == WORD_CNT_LO) ) begin cnt64_hi_snap <= cnt64[63:32]; end
+        if ( wr_fire ) begin
+            bvalid_out <= 1'b1;
+            bresp_out  <= ((!wr_addr_hit) && UNMAPPED_SLVERR) ? 2'b10 : 2'b00;
+        end else if ( bvalid_out && s_axil_bready ) begin bvalid_out <= 1'b0; end
+        if ( rd_fire ) begin
+            rvalid_out <= 1'b1;
+            rresp_out  <= ((!rd_addr_hit) && UNMAPPED_SLVERR) ? 2'b10 : 2'b00;
+            case (rd_word)
+                WORD_CTRL   : begin rdata_out <= {30'h0, shadow_dirty, 1'b0}; end
+                WORD_STAT   : begin rdata_out <= irq_stat;                    end
+                WORD_CFG    : begin rdata_out <= shadow_cfg;                  end
+                WORD_CNT_LO : begin rdata_out <= cnt64[31:0];                 end
+                WORD_CNT_HI : begin rdata_out <= cnt64_hi_snap;               end
+                default     : begin rdata_out <= 32'h0;                       end
+            endcase
+        end else if ( rvalid_out && s_axil_rready ) begin rvalid_out <= 1'b0; end
+    end
+end
+// DATA: 锁存先到的局部字偏移与写数据/字节选通（无复位数据块，满足 V9）
+always_ff @( posedge i_clk ) begin
+    if ( aw_fire ) begin aw_word_lat <= s_axil_awaddr[LOCAL_AW-1:2]; end
+    if ( w_fire  ) begin w_data_lat <= s_axil_wdata; w_strb_lat <= s_axil_wstrb; end
+end
 // 命中译码与字节掩码：纯连续赋值单驱动，未映射偏移由响应逻辑统一处理（V9/M22）
-assign wr_addr_hit = (s_axil_awaddr == ADDR_CTRL) || (s_axil_awaddr == ADDR_STAT) || (s_axil_awaddr == ADDR_CFG);
-assign rd_addr_hit = (s_axil_araddr == ADDR_CTRL) || (s_axil_araddr == ADDR_STAT) || (s_axil_araddr == ADDR_CFG)
-                  || (s_axil_araddr == ADDR_CNT_LO) || (s_axil_araddr == ADDR_CNT_HI);
-assign wr_bit_mask = {{8{s_axil_wstrb[3]}}, {8{s_axil_wstrb[2]}}, {8{s_axil_wstrb[1]}}, {8{s_axil_wstrb[0]}}};
-assign w1c_clr_mask = (wr_fire && (s_axil_awaddr == ADDR_STAT)) ? (s_axil_wdata & wr_bit_mask) : 32'h0000_0000;
-// PIPE: W1C 硬件置位优先：同拍软件清零与硬件事件冲突时硬件事件严格胜出
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin irq_stat <= 32'h0000_0000; end
-    else            begin irq_stat <= (irq_stat & (~w1c_clr_mask)) | i_hw_evt_set; end
-end
-// PIPE: W1P 单拍自清脉冲：写 1 当拍有效，次拍自动回 0，读回恒 0
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin start_pulse <= 1'b0; end
-    else            begin start_pulse <= wr_fire && (s_axil_awaddr == ADDR_CTRL)
-                                               && s_axil_wstrb[0] && s_axil_wdata[0]; end
-end
-// CFG: Shadow 配置写入：按字节选通更新，运行期不直接驱动核心（V9 复位隔离）
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin shadow_cfg <= 32'h0000_0000; end
-    else if ( wr_fire && (s_axil_awaddr == ADDR_CFG) ) begin
-        shadow_cfg <= (shadow_cfg & (~wr_bit_mask)) | (s_axil_wdata & wr_bit_mask);
-    end
-end
-// PIPE: Shadow 提交标志：写 CTRL[1] 置位，帧首 i_frame_sof 单拍原子提交后清零
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin shadow_dirty <= 1'b0; end
-    else if ( wr_fire && (s_axil_awaddr == ADDR_CTRL)
-              && s_axil_wstrb[0] && s_axil_wdata[1] ) begin
-        shadow_dirty <= 1'b1;
-    end else if ( i_frame_sof && shadow_dirty ) begin
-        shadow_dirty <= 1'b0;
-    end
-end
-// CFG: 帧首原子切换 active 配置：跨异步域请直接衔接 P10 握手提交，禁止裸跨域
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin active_cfg <= 32'h0000_0000; end
-    else if ( i_frame_sof && shadow_dirty ) begin
-        active_cfg <= shadow_cfg;
-    end
-end
-// DATA: 64 位饱和统计计数：到达全 1 上限即锁定不再回绕，避免长期累积故障被清零
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin cnt64 <= 64'h0000_0000_0000_0000; end
-    else if ( i_evt_inc && (cnt64 != 64'hFFFF_FFFF_FFFF_FFFF) ) begin
-        cnt64 <= cnt64 + 64'h0000_0000_0000_0001;
-    end
-end
-// CTRL: 读低字锁存高字快照：防止 32 位进位沿撕裂连续两次读取（原子快照语义）
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin cnt64_hi_snap <= 32'h0000_0000; end
-    else if ( rd_fire && (s_axil_araddr == ADDR_CNT_LO) ) begin
-        cnt64_hi_snap <= cnt64[63:32];
-    end
-end
-// CTRL: 写响应通道与未映射响应码：BVALID 仅置位/握手清零（M11），SLVERR 为 2'b10
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin bvalid_out <= 1'b0; end
-    else if ( wr_fire ) begin bvalid_out <= 1'b1; end
-    else if ( bvalid_out && s_axil_bready ) begin bvalid_out <= 1'b0; end
-end
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin bresp_out <= 2'b00; end
-    else if ( wr_fire ) begin bresp_out <= ((!wr_addr_hit) && UNMAPPED_SLVERR) ? 2'b10 : 2'b00; end
-end
-// CTRL: 读响应通道与响应码：RVALID 仅置位/握手清零（M11），未映射地址读回 0
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin rvalid_out <= 1'b0; end
-    else if ( rd_fire ) begin rvalid_out <= 1'b1; end
-    else if ( rvalid_out && s_axil_rready ) begin rvalid_out <= 1'b0; end
-end
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin rresp_out <= 2'b00; end
-    else if ( rd_fire ) begin rresp_out <= ((!rd_addr_hit) && UNMAPPED_SLVERR) ? 2'b10 : 2'b00; end
-end
-// PIPE: 读数据全打拍：读低字同拍锁存高字快照，未映射地址读回 0
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin rdata_out <= 32'h0000_0000; end
-    else if ( rd_fire ) begin
-        case (s_axil_araddr)
-            ADDR_CTRL   : begin rdata_out <= {30'h0000_0000, shadow_dirty, 1'b0}; end
-            ADDR_STAT   : begin rdata_out <= irq_stat;                            end
-            ADDR_CFG    : begin rdata_out <= shadow_cfg;                          end
-            ADDR_CNT_LO : begin rdata_out <= cnt64[31:0];                         end
-            ADDR_CNT_HI : begin rdata_out <= cnt64_hi_snap;                       end
-            default     : begin rdata_out <= 32'h0000_0000;                         end
-        endcase
-    end
-end
+assign wr_addr_hit  = (wr_word == WORD_CTRL) || (wr_word == WORD_STAT) || (wr_word == WORD_CFG);
+assign rd_addr_hit  = (rd_word == WORD_CTRL) || (rd_word == WORD_STAT) || (rd_word == WORD_CFG)
+                   || (rd_word == WORD_CNT_LO) || (rd_word == WORD_CNT_HI);
+assign wr_bit_mask  = {{8{wr_strb[3]}}, {8{wr_strb[2]}}, {8{wr_strb[1]}}, {8{wr_strb[0]}}};
+assign w1c_clr_mask = (wr_fire && (wr_word == WORD_STAT)) ? (wr_data & wr_bit_mask) : 32'h0;
 ```
 
 - 写 STAT 的 `w1c_clr_mask` 采用字节选通，读 CTRL 返回 `shadow_dirty` 供软件确认提交状态。
@@ -144,6 +115,6 @@ end
 
 ## 4. 落地与验收
 
-1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 核对每个寄存器唯一驱动。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 隔离有复位控制寄存器与无复位数据载荷。
 2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
 3. 仿真覆盖 W1C 同拍冲突、W1P 单拍宽度、Shadow 帧首提交、64 位进位沿原子快照、未映射读写响应与反压停顿；OOC 综合后执行 `fpga_wb.py doc update-synth` 检查逻辑级数。

@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from fpga_wb import CHECK, python_command
-from workbench_hygiene import compute_rtl_sha256, load_manifest
+from workbench_hygiene import compute_deps_rtl_sha256, compute_rtl_sha256, load_manifest
 import workbench_ooc_gate
 import workbench_cov_parser
 
@@ -86,6 +86,27 @@ def parse_synth_log_counts(path: Path):
     return {"warnings": warn, "critical_warnings": cw, "errors": err}
 
 
+def parse_rqa_report(path: Path):
+    """Parse Vivado report_qor_assessment (rqa_impl.rpt) score (1..5)."""
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    patterns = (
+        r"(?i)(?:QoR\s+)?Assessment\s+Score\s*[:=]\s*([1-5])\b",
+        r"(?i)\|\s*(?:RQA|QoR\s+Assessment|Assessment)\s+Score\s*\|\s*([1-5])\s*\|",
+        r"(?i)\bRQA\s+Score\s*[:=]\s*([1-5])\b",
+    )
+    score = None
+    for pat in patterns:
+        m = re.search(pat, text)
+        if m:
+            score = int(m.group(1))
+            break
+    if score is None:
+        return None
+    return {"score": score}
+
+
 def parse_drc_report(path: Path):
     if not path.is_file():
         return None
@@ -111,12 +132,12 @@ def parse_drc_report(path: Path):
 
 _OOC_BLOCKING_IDS = frozenset({
     "LUTLP-1", "TIMING-14", "TIMING-17", "TIMING-20", "TIMING-23", "TIMING-24", "TIMING-27",
-    "TIMING-29", "TIMING-31", "TIMING-47",
-    "CDC-1", "CDC-4", "CDC-7", "CDC-10", "CDC-11", "CDC-12", "CDC-13",
+    "TIMING-29", "TIMING-31", "TIMING-42", "TIMING-47", "TIMING-54", "TIMING-56",
+    "CDC-1", "CDC-4", "CDC-7", "CDC-10", "CDC-11", "CDC-12", "CDC-13", "CDC-14",
     "REQP-1839", "REQP-1840",
 })
 _BOARD_METHODOLOGY_BLOCKING_IDS = frozenset({
-    "TIMING-18", "TIMING-24", "TIMING-29", "TIMING-31", "TIMING-47",
+    "TIMING-18", "TIMING-24", "TIMING-29", "TIMING-31", "TIMING-42", "TIMING-47", "TIMING-54", "TIMING-56",
 })
 _OOC_ADVISORY_IDS = frozenset({
     "CDC-6", "SYNTH-6", "SYNTH-11", "SYNTH-12", "SYNTH-13",
@@ -224,9 +245,13 @@ def parse_ooc_audit_findings(reports_dir: Path, log_path: Path | None) -> dict:
         bram_cnt = len(re.findall(r"\[Synth 8-7052\]", log_text))
         dsp_no_pipe = 0
         in_dsp_table = False
+        mreg_col: int | None = None
+        preg_col: int | None = None
         for ln in log_text.splitlines():
             if "DSP: Preliminary Mapping Report" in ln:
                 in_dsp_table = True
+                mreg_col = None
+                preg_col = None
                 continue
             if in_dsp_table:
                 if ln.startswith("Report ") or (ln.strip() and not ln.startswith(("|", "+", "-"))):
@@ -234,9 +259,15 @@ def parse_ooc_audit_findings(reports_dir: Path, log_path: Path | None) -> dict:
                     continue
                 if ln.startswith("|"):
                     cells = [c.strip() for c in ln.strip("|").split("|")]
-                    # Columns: Module Name | Mapping | A Size | B Size | C Size | D Size | P Size | AREG | BREG | CREG | DREG | ADREG | MREG | PREG
-                    if len(cells) >= 14 and cells[12].isdigit() and cells[13].isdigit():
-                        if cells[12] == "0" or cells[13] == "0":
+                    upper_cells = [c.upper() for c in cells]
+                    if "MREG" in upper_cells and "PREG" in upper_cells:
+                        mreg_col = upper_cells.index("MREG")
+                        preg_col = upper_cells.index("PREG")
+                        continue
+                    mc = mreg_col if mreg_col is not None else 12
+                    pc = preg_col if preg_col is not None else 13
+                    if len(cells) > max(mc, pc) and cells[mc].isdigit() and cells[pc].isdigit():
+                        if cells[mc] == "0" or cells[pc] == "0":
                             dsp_no_pipe += 1
         detail["uram_no_pipe"] = uram_cnt
         detail["bram_no_oreg"] = bram_cnt
@@ -648,6 +679,8 @@ def cmd_update_synth(args) -> int:
     util = parse_utilization_report(util_path)
     timing = parse_timing_report(tim_path)
     rtl_hash = compute_rtl_sha256(module / "rtl", short=True)
+    deps_hash = compute_deps_rtl_sha256(module, manifest, short=True)
+    deps_meta = f" ｜ `deps_sha256: {deps_hash}`" if deps_hash else ""
     part = args.part or manifest.get("part") or "未声明"
     top = manifest.get("top") or module.name
     run_date = args.date or date.today().isoformat()
@@ -773,7 +806,7 @@ def cmd_update_synth(args) -> int:
 
     content = (
         f"# {module.name} — OOC 综合与时序报告\n\n"
-        f"- **结论**：{status} ｜ **日期**：{run_date} ｜ **工具**：{tool} ｜ `rtl_sha256: {rtl_hash}`\n"
+        f"- **结论**：{status} ｜ **日期**：{run_date} ｜ **工具**：{tool} ｜ `rtl_sha256: {rtl_hash}`{deps_meta}\n"
         f"- **器件**：`{part}` ｜ **顶层**：`{top}` ｜ **时钟约束**：{clocks}\n\n"
         "## 1. 复现命令\n\n"
         "```powershell\n"
@@ -861,6 +894,32 @@ def cmd_update_impl(args) -> int:
         "## 3. 交付产物",
         f"## 3. 交付产物\n\n- 比特流：`bit/{top}.bit`\n- 调试探针：`bit/{top}.ltx`",
     )
+    rqa_path = reports_dir / "rqa_impl.rpt"
+    rqs_path = reports_dir / "rqs_impl.rpt"
+    rqa_info = parse_rqa_report(rqa_path)
+    rqa_block = ""
+    if rqa_info is not None:
+        score = rqa_info["score"]
+        wns_num = None
+        if timing and timing.get("wns"):
+            try:
+                wns_num = float(timing["wns"])
+            except ValueError:
+                wns_num = None
+        if wns_num is not None:
+            lm_ok = (score >= 3) and (wns_num >= -0.250)
+            lm_text = (
+                "满足 Last Mile 准入（Score >= 3 且 WNS >= -0.250 ns）"
+                if lm_ok
+                else f"不满足 Last Mile 准入（Score={score}，WNS={wns_num:.3f} ns；建议退回优化 RTL/约束）"
+            )
+        else:
+            lm_text = "Score >= 3（缺少 WNS，无法判定 Last Mile 准入）" if score >= 3 else f"Score={score} < 3（建议退回优化 RTL/约束）"
+        rqa_links = ["[rqa_impl.rpt](reports/rqa_impl.rpt)"]
+        if rqs_path.is_file():
+            rqa_links.append("[rqs_impl.rpt](reports/rqs_impl.rpt)")
+        rqa_block = f"\n- **RQA 评估**：Score `{score}/5` ｜ {lm_text}（{' · '.join(rqa_links)}）\n"
+
     release_block = ""
     if release_audit is not None:
         check_details = "；".join(
@@ -894,7 +953,7 @@ def cmd_update_impl(args) -> int:
         f"| 资源 | LUT / FF / Latch / BRAM / DSP | {res_val} | {util_link} |\n"
         f"| 时序 | WNS / TNS / WHS / THS / WPWS | {tim_val} | {tim_link} |\n"
         f"| 检查 | DRC (Error / Critical / Warning) / 时钟交互 / check_timing | {chk_val} | {chk_link_str} |\n"
-        f"{release_block}\n"
+        f"{rqa_block}{release_block}\n"
         f"{sec3}\n"
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -927,6 +986,8 @@ def cmd_update_verif(args) -> int:
     if summary_path is None:
         summary_path = module.parent / "build" / module.name / "verif/summary.json"
     rtl_hash = compute_rtl_sha256(module / "rtl", short=True)
+    deps_hash = compute_deps_rtl_sha256(module, short=True)
+    deps_meta = f" ｜ `deps_sha256: {deps_hash}`" if deps_hash else ""
     verif_md = module / "verif/verif.md"
     preserved = _extract_tail_sections(verif_md, ("## 4. 关键验证场景", "## 5. 验证边界与未覆盖项"))
 
@@ -991,7 +1052,16 @@ def cmd_update_verif(args) -> int:
     strict_cov = bool(getattr(args, "strict_cov", False))
     if cov_report is not None:
         manifest = load_manifest(module) or {}
-        profile = getattr(args, "profile", None) or manifest.get("profile") or "CTRL_FSM"
+        explicit_profile = getattr(args, "profile", None) or manifest.get("profile")
+        if explicit_profile:
+            profile = explicit_profile
+        else:
+            profile = "CTRL_FSM"
+            print(
+                f"[WARN] {module.name} 未传入 --profile 且 .fpga-workbench.json 缺少 profile 字段，"
+                "已回退默认画像 CTRL_FSM；建议补齐 manifest.profile 或显式传 --profile。",
+                file=sys.stderr,
+            )
         waivers_path = getattr(args, "waivers", None)
         if waivers_path is None:
             default_waivers = module / "verif/cov_waivers.json"
@@ -1030,7 +1100,16 @@ def cmd_update_verif(args) -> int:
             code_cov = "未运行（缺少覆盖率报告）"
     elif strict_cov:
         manifest = load_manifest(module) or {}
-        profile = getattr(args, "profile", None) or manifest.get("profile") or "CTRL_FSM"
+        explicit_profile = getattr(args, "profile", None) or manifest.get("profile")
+        if explicit_profile:
+            profile = explicit_profile
+        else:
+            profile = "CTRL_FSM"
+            print(
+                f"[WARN] {module.name} 未传入 --profile 且 .fpga-workbench.json 缺少 profile 字段，"
+                "已回退默认画像 CTRL_FSM；建议补齐 manifest.profile 或显式传 --profile。",
+                file=sys.stderr,
+            )
         cov_eval = {
             "profile": workbench_cov_parser.normalize_profile(profile),
             "verdict": "FAIL",
@@ -1075,7 +1154,7 @@ def cmd_update_verif(args) -> int:
 
     content = (
         f"# {module.name} — 验证与覆盖率报告\n\n"
-        f"- **结论**：{status} ｜ **日期**：{run_date} ｜ **工具**：{tool} ｜ `rtl_sha256: {rtl_hash}`\n\n"
+        f"- **结论**：{status} ｜ **日期**：{run_date} ｜ **工具**：{tool} ｜ `rtl_sha256: {rtl_hash}`{deps_meta}\n\n"
         "## 1. 复现命令\n\n"
         "```powershell\n"
         "# 在子系统根目录执行（底层脚本：verif/run_all.ps1）\n"
@@ -1180,6 +1259,8 @@ def cmd_sync_lint(args) -> int:
     module = args.module.resolve(strict=True)
     manifest = load_manifest(module) or {}
     rtl_hash = compute_rtl_sha256(module / "rtl", short=True)
+    deps_hash = compute_deps_rtl_sha256(module, manifest, short=True)
+    deps_meta = f" ｜ `deps_sha256: {deps_hash}`" if deps_hash else ""
     core_status, core_metric = "未检查", "-"
     habits_status, habits_metric = "未检查", "-"
     if args.check and (module / "rtl").is_dir():
@@ -1192,23 +1273,30 @@ def cmd_sync_lint(args) -> int:
     if manifest.get("is_package"):
         cdc_status, cdc_metric = "N/A", "纯包无时钟"
     elif isinstance(clocks, dict) and len(clocks) > 1:
-        cdc_status = "PASS" if (module / "synth/reports/cdc.rpt").is_file() else "待运行"
-        cdc_metric = "见 cdc.rpt" if cdc_status == "PASS" else "多时钟需跑 report_cdc.tcl"
+        cdc_parsed = parse_cdc_report(module / "synth/reports/cdc.rpt")
+        if cdc_parsed is None:
+            cdc_status, cdc_metric = "待运行", "多时钟需跑 report_cdc.tcl"
+        else:
+            cdc_status = cdc_parsed["verdict"]
+            if cdc_parsed["unsafe"] is None or cdc_parsed["unknown"] is None:
+                cdc_metric = "cdc.rpt 缺少 Unsafe/Unknown 计数"
+            else:
+                cdc_metric = f"Unsafe={cdc_parsed['unsafe']} / Unknown={cdc_parsed['unknown']}"
     else:
         cdc_status, cdc_metric = "N/A", "单时钟域"
 
     rtl_checks = (core_status, habits_status)
     overall = "PASS"
-    if any(x == "FAIL" for x in (*rtl_checks, v_status, s_status)):
+    if any(x == "FAIL" for x in (*rtl_checks, v_status, s_status, cdc_status)):
         overall = "FAIL"
-    elif any(x not in {"PASS", "N/A"} for x in (*rtl_checks, v_status, s_status)):
+    elif any(x not in {"PASS", "N/A"} for x in (*rtl_checks, v_status, s_status, cdc_status)):
         overall = "PARTIAL"
-    if "未运行" in (v_status, s_status) or "未检查" in rtl_checks:
+    if "未运行" in (v_status, s_status) or cdc_status == "待运行" or "未检查" in rtl_checks:
         overall = "PARTIAL"
 
     content = (
         f"# {module.name} — 质量快照\n\n"
-        f"- **总结论**：{overall} ｜ **更新日期**：{date.today().isoformat()} ｜ `rtl_sha256: {rtl_hash}`\n\n"
+        f"- **总结论**：{overall} ｜ **更新日期**：{date.today().isoformat()} ｜ `rtl_sha256: {rtl_hash}`{deps_meta}\n\n"
         "| 检查项 | 结论 | 关键指标 | 工具 | 证据 |\n"
         "| --- | --- | --- | --- | --- |\n"
         f"| RTL 格式 (`core`) | {core_status} | {core_metric} | fpga_wb | [rtl/](../rtl/) |\n"

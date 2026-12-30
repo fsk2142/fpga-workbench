@@ -104,14 +104,14 @@ def _check_compound_reset_cond(cond_text, span_start, span_end, then_text, is_el
                 span_start,
                 span_end,
                 f"低有效复位信号 `{sig}` 在{prefix}中写成正逻辑（缺少 `!`）；"
-                f"请改为 `!{sig}` 或核对复位极性（特殊情况可 `// WAIVE[V35c]:`）。",
+                f"请改为 `!{sig}` 或核对复位极性与命名后缀。",
             )
         elif not is_low and active_low:
             yield Finding(
                 span_start,
                 span_end,
                 f"高有效复位信号 `{sig}` 在{prefix}中写成负逻辑；"
-                f"请改为 `{sig}` 或将信号重命名为 `{sig}_n`（特殊情况可 `// WAIVE[V35c]:`）。",
+                f"请改为 `{sig}` 或将信号重命名为 `{sig}_n`。",
             )
 
 
@@ -141,14 +141,14 @@ def check(source):
                         opening.start(),
                         opening.start() + sm.end(),
                         f"低有效复位信号 `{sig}` 使用了 `posedge` 敏感沿，极性与低有效命名矛盾；"
-                        f"请改为 `negedge {sig}` 或确认其为高有效后调整命名（特殊情况可 `// WAIVE[V35c]:`）。",
+                        f"请改为 `negedge {sig}` 或确认其为高有效后调整命名。",
                     )
                 elif not is_low and edge == "negedge":
                     yield Finding(
                         opening.start(),
                         opening.start() + sm.end(),
                         f"高有效复位信号 `{sig}` 使用了 `negedge` 敏感沿，极性与命名矛盾；"
-                        f"请改为 `posedge {sig}` 或补充 `_n` 后缀表明低有效（特殊情况可 `// WAIVE[V35c]:`）。",
+                        f"请改为 `posedge {sig}` 或补充 `_n` 后缀表明低有效。",
                     )
 
         body_start = opening.start() + sm.end()
@@ -212,7 +212,7 @@ def check(source):
                                 m_if.start(),
                                 m_if.end(),
                                 f"低有效复位信号 `{sig}` 的{branch_note}；"
-                                f"请改为 `{suggest}` 或核对复位极性（特殊情况可 `// WAIVE[V35c]:`）。",
+                                f"请改为 `{suggest}` 或核对复位极性与命名后缀。",
                             )
                     elif not is_low and reset_active_low:
                         if ambiguous_both_const:
@@ -230,7 +230,7 @@ def check(source):
                                 m_if.start(),
                                 m_if.end(),
                                 f"高有效复位信号 `{sig}` 的{branch_note}；"
-                                f"请改为 `{suggest}` 或将信号重命名为 `{sig}_n`（特殊情况可 `// WAIVE[V35c]:`）。",
+                                f"请改为 `{suggest}` 或将信号重命名为 `{sig}_n`。",
                             )
         else:
             yield from _check_compound_reset_cond(
@@ -273,14 +273,14 @@ def check(source):
                             m_elif.start(),
                             m_elif.end(),
                             f"低有效复位信号 `{esig}` 的 `else if` 复位分支写成正逻辑 `{m_elif.group(0)}`（缺少 `!`）；"
-                            f"请改为 `if (!{esig})` 或核对复位极性（特殊情况可 `// WAIVE[V35c]:`）。",
+                            f"请改为 `if (!{esig})` 或核对复位极性与命名后缀。",
                         )
                     elif not e_is_low and e_active_low:
                         yield Finding(
                             m_elif.start(),
                             m_elif.end(),
                             f"高有效复位信号 `{esig}` 的 `else if` 复位分支写成负逻辑 `{m_elif.group(0)}`；"
-                            f"请改为 `if ({esig})` 或将信号重命名为 `{esig}_n`（特殊情况可 `// WAIVE[V35c]:`）。",
+                            f"请改为 `if ({esig})` 或将信号重命名为 `{esig}_n`。",
                         )
             else:
                 yield from _check_compound_reset_cond(

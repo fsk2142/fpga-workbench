@@ -713,12 +713,13 @@ def build_yosys_script(
     # preserves upstream/downstream logic while avoiding Yosys abc9_ops parametric-blackbox errors.
     bb_sel = (
         r"t:\xpm_* t:MMCME* t:PLLE* t:BUFG* t:IBUF* t:OBUF* t:IOBUF* "
-        r"t:IDDR* t:ODDR* t:IDELAY* t:ODELAY* t:ISERDES* t:OSERDES* t:DSP48*"
+        r"t:IDDR* t:ODDR* t:IDELAY* t:ODELAY* t:ISERDES* t:OSERDES* t:DSP48* "
+        r"t:DSP58 t:RX_BITSLICE t:TX_BITSLICE t:BITSLICE_CONTROL t:GTYE4_*"
     )
     del_seq = (
         r"delete t:$dff t:$dffe t:$sdff t:$sdffe t:$adff t:$adffe t:$dffsr t:$dffsre t:$mem* t:DSP*"
         if fast_coarse
-        else r"delete t:FD* t:SRL* t:RAMB* t:URAM* t:DSP* t:IDDR t:ODDR"
+        else r"delete t:FD* t:SRL* t:RAMB* t:URAM* t:DSP* t:IDDR* t:ODDR*"
     )
 
     lines = [
@@ -897,6 +898,8 @@ def estimate_target(
         else:
             family, family_note = classify_xilinx_family(eff_part)
 
+        clocks_map = closure.manifest.get("clocks") if isinstance(closure.manifest, dict) else None
+        clock_count = len(clocks_map) if isinstance(clocks_map, dict) else 0
         clk_ns, clk_name = extract_min_clock_ns(closure.manifest)
         if clock_ns_override is not None:
             clk_ns = clock_ns_override
@@ -910,6 +913,7 @@ def estimate_target(
             "family_note": family_note,
             "clock_ns": clk_ns,
             "clock_name": clk_name,
+            "clock_count": clock_count,
             "target_mhz": round(1000.0 / clk_ns, 1) if clk_ns else None,
             "source_count": len(closure.sources),
             "sources": [p.as_posix() for p in closure.sources],
@@ -1232,7 +1236,12 @@ def _all_errors_missing_module(verilator: dict, errors: list, error_count: int) 
     return all(_is_missing_module_error(err) for err in errors)
 
 
-def evaluate_pregate(report: dict, *, allow_high_risk: bool = False) -> dict:
+def evaluate_pregate(
+    report: dict,
+    *,
+    allow_high_risk: bool = False,
+    soft_high_risk: bool = False,
+) -> dict:
     """Evaluate a pre-gate report by strict priority without trusting any_hard_error or exit codes."""
     if not isinstance(report, dict):
         reason = "预检报告格式非法（非 JSON 对象），无法判定，告警放行"
@@ -1343,6 +1352,10 @@ def evaluate_pregate(report: dict, *, allow_high_risk: bool = False) -> dict:
                     warnings.append(
                         f"{module}: Yosys 预估时序风险 HIGH（已由 --allow-high-risk 显式放行）：{risk_reason}"
                     )
+                elif soft_high_risk:
+                    warnings.append(
+                        f"{module}: Yosys 预估时序风险 HIGH（sim 阶段仅告警放行，进 run synth 前将硬拦截）：{risk_reason}"
+                    )
                 else:
                     high_blocks.append(
                         f"{module}: Yosys 预估时序风险 HIGH：{risk_reason}；"
@@ -1365,7 +1378,7 @@ def evaluate_pregate(report: dict, *, allow_high_risk: bool = False) -> dict:
     if hard_blocks:
         action = "block"
         reasons = hard_blocks + high_blocks + warnings
-    elif high_blocks and not allow_high_risk:
+    elif high_blocks and not allow_high_risk and not soft_high_risk:
         action = "block"
         reasons = high_blocks + warnings
     elif high_blocks or warnings:
@@ -1442,10 +1455,12 @@ def render_text(report: dict) -> str:
                 lines.append(f"  - {err}")
             continue
 
-        clk_str = (
-            f"{item['clock_ns']} ns ({item['target_mhz']} MHz)"
-            if item.get("clock_ns") else "未指定"
-        )
+        if item.get("clock_ns"):
+            clk_str = f"{item['clock_ns']} ns ({item['target_mhz']} MHz)"
+            if (item.get("clock_count") or 0) > 1 and item.get("clock_name") and item.get("clock_name") != "cli(--clock-ns)":
+                clk_str += f" [多时钟按最快 min(clocks)={item['clock_name']}]"
+        else:
+            clk_str = "未指定"
         header = (
             f"[EST-TIMING] {mod} (top={item['top']} | part={item['part']} -> {item['family']} "
             f"| target={clk_str} | files={item['source_count']})"

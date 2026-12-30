@@ -160,6 +160,65 @@ def compute_rtl_sha256(rtl_dir: Path, short: bool = False) -> str:
     return hex_digest[:12] if short else hex_digest
 
 
+def compute_deps_rtl_sha256(mod_dir: Path, manifest: dict | None = None, short: bool = False) -> str | None:
+    """Deterministic SHA256 over RTL directories of transitive manifest.deps (None if no RTL deps)."""
+    if manifest is None:
+        manifest = load_manifest(mod_dir)
+    if not isinstance(manifest, dict):
+        return None
+    raw_deps = manifest.get("deps")
+    if not isinstance(raw_deps, list) or not raw_deps:
+        return None
+
+    try:
+        root_resolved = mod_dir.resolve()
+    except OSError:
+        root_resolved = mod_dir
+
+    dep_dirs: list[Path] = []
+    visited: set[Path] = {root_resolved}
+
+    def _collect(cur_dir: Path, cur_manifest: dict, depth: int) -> None:
+        if depth > 4:
+            return
+        deps = cur_manifest.get("deps")
+        if not isinstance(deps, list):
+            return
+        for dep in deps:
+            resolved = resolve_dep_dir(cur_dir, dep)
+            if resolved is None or resolved in visited:
+                continue
+            visited.add(resolved)
+            dep_dirs.append(resolved)
+            sub_m = load_manifest(resolved)
+            if isinstance(sub_m, dict):
+                _collect(resolved, sub_m, depth + 1)
+
+    _collect(root_resolved, manifest, 0)
+    if not dep_dirs:
+        return None
+
+    entries: list[tuple[str, Path]] = []
+    for dep_dir in sorted(dep_dirs, key=lambda p: p.name.lower()):
+        rtl_dir = dep_dir / "rtl"
+        if not rtl_dir.is_dir():
+            continue
+        for file_path in sorted(
+            (p for p in rtl_dir.rglob("*") if p.is_file() and p.suffix.lower() in RTL_EXTENSIONS),
+            key=lambda p: p.relative_to(rtl_dir).as_posix(),
+        ):
+            entries.append((f"{dep_dir.name}/{file_path.relative_to(rtl_dir).as_posix()}", file_path))
+    if not entries:
+        return None
+    digest = sha256()
+    for rel_key, file_path in entries:
+        digest.update(rel_key.encode("utf-8") + b"\0")
+        digest.update(file_path.read_bytes())
+        digest.update(b"\0")
+    hex_digest = digest.hexdigest()
+    return hex_digest[:12] if short else hex_digest
+
+
 def find_broken_md_links(md_path: Path):
     """Return list of broken relative link targets in a Markdown file."""
     try:

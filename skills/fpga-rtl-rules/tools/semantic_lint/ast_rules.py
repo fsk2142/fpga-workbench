@@ -656,18 +656,59 @@ class AstRuleRunner:
         kind = A.ProceduralBlockKind
         edge_kind = A.EdgeKind
         for body_nodes in self.body_nodes.values():
+            # Collect combinational signals driven by non-shift-like multipliers (assign / always_comb)
+            comb_mult_keys = set()
+            comb_deps = {}
+            for node in body_nodes:
+                assigns = []
+                if isinstance(node, A.ContinuousAssignSymbol):
+                    a_expr = getattr(node, "assignment", None)
+                    if a_expr is not None:
+                        assigns.append(a_expr)
+                elif isinstance(node, A.ProceduralBlockSymbol) and self._is_combinational_proc(node):
+                    for sub in self._block_nodes(node):
+                        if isinstance(sub, A.AssignmentExpression):
+                            assigns.append(sub)
+                for a_expr in assigns:
+                    lhs_syms = self._lhs_symbols(getattr(a_expr, "left", None))
+                    if not lhs_syms:
+                        continue
+                    rhs_nodes = self._block_nodes(getattr(a_expr, "right", None))
+                    mults = [
+                        n for n in rhs_nodes
+                        if isinstance(n, A.BinaryExpression) and n.op == A.BinaryOperator.Multiply
+                    ]
+                    has_real_mult = bool(mults) and not all(self._is_shift_like_mul(m) for m in mults)
+                    rhs_keys = {
+                        self._symbol_key(s)
+                        for s, _ in self._all_named_symbols(getattr(a_expr, "right", None))
+                    }
+                    for ls in lhs_syms:
+                        lkey = self._symbol_key(ls)
+                        if has_real_mult:
+                            comb_mult_keys.add(lkey)
+                        comb_deps.setdefault(lkey, set()).update(rhs_keys)
+            for _ in range(4):
+                added = set()
+                for lkey, deps_set in comb_deps.items():
+                    if lkey not in comb_mult_keys and (deps_set & comb_mult_keys):
+                        added.add(lkey)
+                if not added:
+                    break
+                comb_mult_keys |= added
+
             procs = [n for n in body_nodes if isinstance(n, A.ProceduralBlockSymbol)]
             for pb in procs:
                 if pb.procedureKind != kind.AlwaysFF:
                     continue
                 pnodes = self._block_nodes(pb)
-                has_negedge_reset = False
+                async_reset_edge = None
                 for node in pnodes:
-                    if isinstance(node, A.SignalEventControl) and node.edge == edge_kind.NegEdge:
+                    if isinstance(node, A.SignalEventControl) and node.edge in (edge_kind.NegEdge, edge_kind.PosEdge):
                         if self._references_reset(node.expr):
-                            has_negedge_reset = True
+                            async_reset_edge = "negedge" if node.edge == edge_kind.NegEdge else "posedge"
                             break
-                if not has_negedge_reset:
+                if async_reset_edge is None:
                     continue
                 reset_lhs_keys = set()
                 for cond in [n for n in pnodes if isinstance(n, A.ConditionalStatement)]:
@@ -685,14 +726,18 @@ class AstRuleRunner:
                 for assign in [n for n in pnodes if isinstance(n, A.AssignmentExpression)]:
                     if not getattr(assign, "isNonBlocking", False):
                         continue
-                    rhs_nodes = self._block_nodes(getattr(assign, "right", None))
+                    rhs_expr = getattr(assign, "right", None)
+                    rhs_nodes = self._block_nodes(rhs_expr)
                     mults = [
                         n for n in rhs_nodes
                         if isinstance(n, A.BinaryExpression) and n.op == A.BinaryOperator.Multiply
                     ]
-                    if not mults:
-                        continue
-                    if all(self._is_shift_like_mul(m) for m in mults):
+                    direct_mult = bool(mults) and not all(self._is_shift_like_mul(m) for m in mults)
+                    indirect_mult = False
+                    if not direct_mult and comb_mult_keys:
+                        rhs_keys = {self._symbol_key(s) for s, _ in self._all_named_symbols(rhs_expr)}
+                        indirect_mult = bool(rhs_keys & comb_mult_keys)
+                    if not (direct_mult or indirect_mult):
                         continue
                     lhs_syms = self._lhs_symbols(getattr(assign, "left", None))
                     if not any(isinstance(s, A.VariableSymbol) for s in lhs_syms):
@@ -704,7 +749,7 @@ class AstRuleRunner:
                     self._add(
                         "M08",
                         loc,
-                        f"always_ff 带 negedge 异步复位，且乘法结果直接驱动寄存器 '{name}'；"
+                        f"always_ff 带 {async_reset_edge} 异步复位，且乘法结果直接驱动寄存器 '{name}'；"
                         "7-Series/UltraScale+ 的 DSP48 MREG/PREG 无法吸收非均匀异步复位，请改用同步复位或插入流水寄存器。",
                     )
 
@@ -818,26 +863,32 @@ class AstRuleRunner:
                         )
                     true_written = set(written_in_block)
                     walk_statement(getattr(stmt, "ifTrue", None), cond_reads, true_written, local_keys)
+                    false_stmt = getattr(stmt, "ifFalse", None)
                     false_written = set(written_in_block)
-                    walk_statement(getattr(stmt, "ifFalse", None), cond_reads, false_written, local_keys)
-                    written_in_block.update(true_written)
-                    written_in_block.update(false_written)
+                    walk_statement(false_stmt, cond_reads, false_written, local_keys)
+                    # Only symbols guaranteed written on BOTH branches count as must-written
+                    if false_stmt is not None:
+                        written_in_block.update(true_written & false_written)
                     return
                 if isinstance(stmt, A.CaseStatement):
                     case_reads = control_reads(
                         getattr(stmt, "expr", None), ctx_reads, local_keys
                     )
-                    case_written = set(written_in_block)
+                    branch_sets = []
                     for item in getattr(stmt, "items", []) or []:
                         item_written = set(written_in_block)
                         walk_statement(getattr(item, "stmt", None), case_reads, item_written, local_keys)
-                        case_written.update(item_written)
+                        branch_sets.append(item_written)
+                    default_stmt = getattr(stmt, "defaultCase", None)
                     default_written = set(written_in_block)
-                    walk_statement(
-                        getattr(stmt, "defaultCase", None), case_reads, default_written, local_keys
-                    )
-                    case_written.update(default_written)
-                    written_in_block.update(case_written)
+                    walk_statement(default_stmt, case_reads, default_written, local_keys)
+                    if default_stmt is not None:
+                        branch_sets.append(default_written)
+                        if branch_sets:
+                            must_written = set(branch_sets[0])
+                            for bs in branch_sets[1:]:
+                                must_written &= bs
+                            written_in_block.update(must_written)
                     return
                 if isinstance(stmt, A.ForLoopStatement):
                     loop_locals = set(local_keys)
@@ -971,10 +1022,16 @@ class AstRuleRunner:
                 continue
             single_channel = len(valids) == 1 and len(readys) == 1
 
+            def _chan_prefix(sig_name, is_valid):
+                low = re.sub(r"^(?:i|o)_", "", sig_name.lower())
+                suffixes = ("_tvalid", "tvalid", "_valid", "valid") if is_valid else ("_tready", "tready", "_ready", "ready")
+                for suf in suffixes:
+                    if low.endswith(suf):
+                        return low[:-len(suf)].rstrip("_")
+                return low
+
             def channel_match(vname, rname):
-                vpre = vname[:-5].lower() if len(vname) >= 5 else ""
-                rpre = rname[:-5].lower() if len(rname) >= 5 else ""
-                return vpre == rpre
+                return _chan_prefix(vname, True) == _chan_prefix(rname, False)
 
             for vkey in valids:
                 vname = names.get(vkey, vkey)

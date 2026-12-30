@@ -88,7 +88,7 @@ def check(source):
                 match.start(),
                 match.end(),
                 f"禁止用组合逻辑对时钟信号 `{lhs}` 做手工门控/反相/切换（会产生毛刺、时钟偏斜与保持时间违例 TIMING-14）；"
-                "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名或 `// WAIVE[V32a]:`。",
+                "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名避免误匹配。",
             )
 
     for opening, end in processes(source):
@@ -115,7 +115,7 @@ def check(source):
                     match.start(1),
                     semi + 1,
                     f"禁止在组合过程中对时钟信号 `{lhs}` 做手工门控/反相/切换（AMD CLK-1/2，TIMING-14）；"
-                    "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名或 `// WAIVE[V32a]:`。",
+                    "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名避免误匹配。",
                 )
             elif any(a <= match.start(1) < b for a, b in cond_spans):
                 reported_lhs.add(lhs)
@@ -123,7 +123,7 @@ def check(source):
                     match.start(1),
                     semi + 1,
                     f"禁止在组合过程条件分支中对时钟信号 `{lhs}` 做手工门控/切换（AMD CLK-1/2，TIMING-14）；"
-                    "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名或 `// WAIVE[V32a]:`。",
+                    "请改用触发器 CE 使能或例化 BUFGCE/BUFGMUX 原语，若非时钟网络请调整命名避免误匹配。",
                 )
 
 

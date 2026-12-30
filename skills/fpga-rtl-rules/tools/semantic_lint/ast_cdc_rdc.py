@@ -107,6 +107,8 @@ class CdcRdcAnalyzer:
         self.async_reg_symbols = {}  # symbol_key -> info
         self.shift_sync = {}         # symbol_key -> valid 2..4-bit shift sync info
         self.children_by_parent = {}
+        self.comb_drivers = {}       # body_key -> {sym_key: list[(rhs_expr, is_proc_cond)]}
+        self.sym_reset_sources = {}  # body_key -> {sym_key: set[(orig_reg_key, reset_key, reset_name)]}
 
     # ---- manifest helpers ----------------------------------------------------
     def _manifest_clock_names(self):
@@ -361,28 +363,101 @@ class CdcRdcAnalyzer:
             ) else None
         return clock_sym, reset_sym, events
 
-    def _collect_block_assignments(self, block):
+    def _collect_block_assignments(self, block, reset_key=None, input_port_keys=None):
         out = []
-        for node in self._block_nodes_of(block):
-            if _type_name(node) != "AssignmentExpression":
-                continue
-            lhs_syms = self.runner._lhs_symbols(getattr(node, "left", None))
-            if not lhs_syms:
-                continue
-            rhs = getattr(node, "right", None)
+        in_ports = input_port_keys or set()
+
+        def collect_expr_reads(expr, local_keys):
             reads = []
-            for sym, _n in self.runner._all_named_symbols(rhs):
+            for sym, _n in self.runner._all_named_symbols(expr):
                 if _type_name(sym) == "ParameterSymbol":
                     continue
+                skey = self.runner._symbol_key(sym)
+                if skey in local_keys:
+                    continue
+                if reset_key is not None and skey == reset_key:
+                    continue
                 reads.append(sym)
-            out.append({
-                "node": node,
-                "lhs": lhs_syms,
-                "rhs": rhs,
-                "reads": reads,
-                "loc": self.runner._node_location(node),
-                "const_rhs": self.runner._constant_int_of(rhs) is not None,
-            })
+            return reads
+
+        def walk(node, ctx_reads, local_keys):
+            if node is None:
+                return
+            tname = _type_name(node)
+            if tname == "AssignmentExpression":
+                lhs_syms = self.runner._lhs_symbols(getattr(node, "left", None))
+                if not lhs_syms:
+                    return
+                rhs = getattr(node, "right", None)
+                rhs_reads = collect_expr_reads(rhs, local_keys)
+                all_reads = list(rhs_reads)
+                seen_keys = {self.runner._symbol_key(s) for s in all_reads}
+                for csym in ctx_reads:
+                    ckey = self.runner._symbol_key(csym)
+                    if ckey not in seen_keys:
+                        seen_keys.add(ckey)
+                        all_reads.append(csym)
+                out.append({
+                    "node": node,
+                    "lhs": lhs_syms,
+                    "rhs": rhs,
+                    "reads": all_reads,
+                    "rhs_reads": rhs_reads,
+                    "loc": self.runner._node_location(node),
+                    "const_rhs": self.runner._constant_int_of(rhs) is not None,
+                })
+                return
+            if tname == "ExpressionStatement":
+                walk(getattr(node, "expr", None), ctx_reads, local_keys)
+                return
+            if tname == "BlockStatement":
+                for child in self.runner._block_children(node):
+                    walk(child, ctx_reads, local_keys)
+                return
+            if tname == "ConditionalStatement":
+                next_ctx = list(ctx_reads)
+                for item in (getattr(node, "conditions", []) or []):
+                    expr = getattr(item, "expr", None)
+                    cond_syms = collect_expr_reads(expr, local_keys)
+                    # Skip reset input ports (input logic ports are VariableSymbol in pyslang),
+                    # while keeping internal registers even if name ends with _arst.
+                    for sym in cond_syms:
+                        skey = self.runner._symbol_key(sym)
+                        if _is_reset_name(getattr(sym, "name", "")) and (
+                            skey in in_ports or _type_name(sym) in ("PortSymbol", "NetSymbol")
+                        ):
+                            continue
+                        next_ctx.append(sym)
+                walk(getattr(node, "ifTrue", None), next_ctx, local_keys)
+                walk(getattr(node, "ifFalse", None), next_ctx, local_keys)
+                return
+            if tname == "CaseStatement":
+                next_ctx = list(ctx_reads)
+                for sym in collect_expr_reads(getattr(node, "expr", None), local_keys):
+                    skey = self.runner._symbol_key(sym)
+                    if _is_reset_name(getattr(sym, "name", "")) and (
+                        skey in in_ports or _type_name(sym) in ("PortSymbol", "NetSymbol")
+                    ):
+                        continue
+                    next_ctx.append(sym)
+                for item in (getattr(node, "items", []) or []):
+                    walk(getattr(item, "stmt", None), next_ctx, local_keys)
+                walk(getattr(node, "defaultCase", None), next_ctx, local_keys)
+                return
+            if tname == "ForLoopStatement":
+                loop_locals = set(local_keys)
+                for lv in (getattr(node, "loopVars", []) or []):
+                    loop_locals.add(self.runner._symbol_key(lv))
+                walk(getattr(node, "body", None), ctx_reads, frozenset(loop_locals))
+                return
+            if tname == "TimedStatement":
+                walk(getattr(node, "stmt", None), ctx_reads, local_keys)
+                return
+            body = getattr(node, "body", None)
+            if body is not None:
+                walk(body, ctx_reads, local_keys)
+
+        walk(block, [], frozenset())
         return out
 
     # ---- domain propagation ------------------------------------------------
@@ -427,32 +502,153 @@ class CdcRdcAnalyzer:
                         pass
         return roots
 
+    def _input_port_keys(self, body_key):
+        return {
+            p["key"]
+            for p in self._body_ports(body_key)
+            if p.get("direction") in ("In", "InOut")
+        }
+
+    def _record_comb_drivers(self, body_key):
+        drv = {}
+        in_ports = self._input_port_keys(body_key)
+        for root in self._comb_roots(body_key):
+            is_cont = _type_name(root) == "ContinuousAssignSymbol"
+            if is_cont:
+                assign = getattr(root, "assignment", None)
+                if assign is not None:
+                    lhs_syms = self.runner._lhs_symbols(getattr(assign, "left", None))
+                    rhs = getattr(assign, "right", None)
+                    for lhs in lhs_syms:
+                        drv.setdefault(self.runner._symbol_key(lhs), []).append((rhs, False))
+                continue
+            assigns = self._collect_block_assignments(root, input_port_keys=in_ports)
+            for item in assigns:
+                has_cond = len(item.get("reads", [])) > len(item.get("rhs_reads", []))
+                for lhs in item["lhs"]:
+                    drv.setdefault(self.runner._symbol_key(lhs), []).append((item["rhs"], has_cond))
+        self.comb_drivers[body_key] = drv
+
     def _propagate_comb_domains(self, body_key):
         roots = self._comb_roots(body_key)
         if not roots:
             return
+        root_assigns = []
+        for root in roots:
+            if _type_name(root) == "ContinuousAssignSymbol":
+                assign = getattr(root, "assignment", None)
+                if assign is not None:
+                    lhs_syms = self.runner._lhs_symbols(getattr(assign, "left", None))
+                    if lhs_syms:
+                        reads = [
+                            sym for sym, _n in self.runner._all_named_symbols(getattr(assign, "right", None))
+                            if _type_name(sym) != "ParameterSymbol"
+                        ]
+                        root_assigns.append((lhs_syms, reads))
+            else:
+                for item in self._collect_block_assignments(root, input_port_keys=self._input_port_keys(body_key)):
+                    root_assigns.append((item["lhs"], item["reads"]))
         for _ in range(8):
             changed = False
-            for root in roots:
-                for node in self._block_nodes_of(root):
-                    if _type_name(node) != "AssignmentExpression":
+            for lhs_syms, reads in root_assigns:
+                domains = set()
+                for sym in reads:
+                    domains |= self._get_domains(body_key, self.runner._symbol_key(sym))
+                if not domains:
+                    continue
+                for lhs in lhs_syms:
+                    key = self.runner._symbol_key(lhs)
+                    before = set(self._get_domains(body_key, key))
+                    self._set_domains(body_key, key, domains)
+                    if not domains.issubset(before):
+                        changed = True
+            if not changed:
+                break
+
+    def _propagate_outputs_bottomup(self, bodies_sorted):
+        # Propagate non-XPM child Out/InOut port domains back to parent nets.
+        for body_key in reversed(bodies_sorted):
+            children = self.children_by_parent.get(body_key, [])
+            if not children:
+                continue
+            updated = False
+            for inst in children:
+                if self._is_xpm_instance(inst):
+                    continue
+                child_body = getattr(inst, "body", None)
+                child_path = str(getattr(child_body, "hierarchicalPath", ""))
+                child_key = self.body_path_to_key.get(child_path.lower())
+                if child_key is None:
+                    continue
+                child_ports = {p["name"]: p for p in self._body_ports(child_key)}
+                try:
+                    connections = list(getattr(inst, "portConnections", []) or [])
+                except Exception:
+                    connections = []
+                for pc in connections:
+                    port = getattr(pc, "port", None)
+                    expr = getattr(pc, "expression", None)
+                    if port is None:
                         continue
-                    lhs_syms = self.runner._lhs_symbols(getattr(node, "left", None))
-                    if not lhs_syms:
+                    direction = str(getattr(port, "direction", "")).split(".")[-1]
+                    if direction not in ("Out", "InOut"):
+                        continue
+                    pname = getattr(port, "name", "")
+                    child_port = child_ports.get(pname)
+                    if not child_port:
+                        continue
+                    out_domains = self._get_domains(child_key, child_port["key"])
+                    if not out_domains:
+                        continue
+                    for sym, _n in self.runner._all_named_symbols(expr):
+                        pkey = self.runner._symbol_key(sym)
+                        before = set(self._get_domains(body_key, pkey))
+                        self._set_domains(body_key, pkey, out_domains)
+                        if not out_domains.issubset(before):
+                            updated = True
+            if updated:
+                self._propagate_comb_domains(body_key)
+
+    def _propagate_inputs_topdown_pass(self, bodies_sorted):
+        """Re-propagate parent net domains into child In/InOut ports so sibling submodules see upstream child outputs."""
+        for body_key in bodies_sorted:
+            children = self.children_by_parent.get(body_key, [])
+            if not children:
+                continue
+            for inst in children:
+                child_body = getattr(inst, "body", None)
+                child_path = str(getattr(child_body, "hierarchicalPath", ""))
+                child_key = self.body_path_to_key.get(child_path.lower())
+                if child_key is None:
+                    continue
+                child_ports = {p["name"]: p for p in self._body_ports(child_key)}
+                try:
+                    connections = list(getattr(inst, "portConnections", []) or [])
+                except Exception:
+                    connections = []
+                child_updated = False
+                for pc in connections:
+                    port = getattr(pc, "port", None)
+                    expr = getattr(pc, "expression", None)
+                    if port is None:
+                        continue
+                    direction = str(getattr(port, "direction", "")).split(".")[-1]
+                    if direction not in ("In", "InOut"):
+                        continue
+                    child_port = child_ports.get(getattr(port, "name", ""))
+                    if not child_port:
                         continue
                     domains = set()
-                    for sym, _n in self.runner._all_named_symbols(getattr(node, "right", None)):
+                    for sym, _n in self.runner._all_named_symbols(expr):
                         domains |= self._get_domains(body_key, self.runner._symbol_key(sym))
                     if not domains:
                         continue
-                    for lhs in lhs_syms:
-                        key = self.runner._symbol_key(lhs)
-                        before = set(self._get_domains(body_key, key))
-                        self._set_domains(body_key, key, domains)
-                        if not domains.issubset(before):
-                            changed = True
-            if not changed:
-                break
+                    slot = self.inherited_ports.setdefault(child_key, {}).setdefault(child_port["key"], set())
+                    if not domains.issubset(slot):
+                        slot.update(domains)
+                        child_updated = True
+                if child_updated:
+                    self._propagate_comb_domains(child_key)
 
     def _propagate_xpm_safe(self):
         if not self.xpm_safe:
@@ -525,9 +721,14 @@ class CdcRdcAnalyzer:
                 }
 
         for body_key in bodies_sorted:
+            self._record_comb_drivers(body_key)
             self._analyze_body_topdown(body_key)
+        self._propagate_outputs_bottomup(bodies_sorted)
+        self._propagate_inputs_topdown_pass(bodies_sorted)
+        self._propagate_outputs_bottomup(bodies_sorted)
         self._propagate_xpm_safe()
         self.shift_sync = self._detect_shift_reg_syncs()
+        self._propagate_comb_reset_domains()
 
         # ---- M19(a): multi-bit ASYNC_REG vectors ------------------------------
         for key, info in self.async_reg_symbols.items():
@@ -606,7 +807,9 @@ class CdcRdcAnalyzer:
                     self._set_domains(body_key, clock_key, {domain})
             reset_key = self.runner._symbol_key(reset_sym) if reset_sym is not None else None
             reset_name = getattr(reset_sym, "name", "") if reset_sym is not None else None
-            assignments = self._collect_block_assignments(node)
+            assignments = self._collect_block_assignments(
+                node, reset_key=reset_key, input_port_keys=self._input_port_keys(body_key)
+            )
             block_rec = {
                 "body_key": body_key,
                 "block": node,
@@ -702,42 +905,84 @@ class CdcRdcAnalyzer:
             return sources, True, None
         assignment = candidates[-1]
         rhs = assignment.get("rhs")
-        plain = self._rhs_is_plain_wire(rhs)
-        for sym in assignment.get("reads", []):
+        body_key = info.get("body_key")
+        plain = self._rhs_is_plain_wire(rhs, body_key=body_key)
+        for sym in assignment.get("rhs_reads", assignment.get("reads", [])):
             key = self.runner._symbol_key(sym)
             if info.get("reset_key") is not None and key == info.get("reset_key"):
                 continue
             sources.add(key)
         return sources, plain, assignment
 
-    def _rhs_is_plain_wire(self, expr) -> bool:
+    def _resolve_plain_source_keys(self, body_key, keys):
+        """Follow pure single-assign wire aliases back to source registers."""
+        resolved = set()
+        drv_map = self.comb_drivers.get(body_key, {}) if body_key is not None else {}
+        for k in keys:
+            cur = k
+            seen = set()
+            while cur not in self.reg_info and cur not in seen and cur in drv_map:
+                seen.add(cur)
+                entries = drv_map[cur]
+                if len(entries) != 1 or entries[0][1]:
+                    break
+                rhs = entries[0][0]
+                if not self._rhs_is_plain_wire(rhs, body_key=None):
+                    break
+                syms = [
+                    self.runner._symbol_key(s)
+                    for s, _n in self.runner._all_named_symbols(rhs)
+                    if _type_name(s) != "ParameterSymbol"
+                ]
+                if len(syms) != 1:
+                    break
+                cur = syms[0]
+            resolved.add(cur)
+        return resolved
+
+    def _rhs_is_plain_wire(self, expr, body_key=None, visited=None) -> bool:
         if expr is None:
             return True
         name = _type_name(expr)
         if name == "ConversionExpression":
-            return self._rhs_is_plain_wire(getattr(expr, "operand", None))
+            return self._rhs_is_plain_wire(getattr(expr, "operand", None), body_key=body_key, visited=visited)
         if name == "NamedValueExpression":
             sym = getattr(expr, "symbol", None)
-            return _type_name(sym) != "ParameterSymbol" or True
+            if sym is None or _type_name(sym) == "ParameterSymbol":
+                return True
+            if body_key is not None:
+                skey = self.runner._symbol_key(sym)
+                if skey not in self.reg_info:
+                    drv_map = self.comb_drivers.get(body_key, {})
+                    if skey in drv_map:
+                        seen = set(visited or ())
+                        if skey in seen:
+                            return False
+                        seen.add(skey)
+                        entries = drv_map[skey]
+                        if len(entries) != 1 or entries[0][1]:
+                            return False
+                        return self._rhs_is_plain_wire(entries[0][0], body_key=body_key, visited=seen)
+            return True
         if name in ("IntegerLiteral", "UnbasedUnsizedIntegerLiteral"):
             return True
         if name == "ElementSelectExpression":
             base = getattr(expr, "value", None)
             selector = getattr(expr, "selector", None)
-            return self._rhs_is_plain_wire(base) and self._is_static_select(selector)
+            return self._rhs_is_plain_wire(base, body_key=body_key, visited=visited) and self._is_static_select(selector)
         if name == "RangeSelectExpression":
             return (
-                self._rhs_is_plain_wire(getattr(expr, "value", None))
+                self._rhs_is_plain_wire(getattr(expr, "value", None), body_key=body_key, visited=visited)
                 and self._is_static_select(getattr(expr, "left", None))
                 and self._is_static_select(getattr(expr, "right", None))
             )
         if name == "ConcatenationExpression":
             return all(
-                self._rhs_is_plain_wire(op)
+                self._rhs_is_plain_wire(op, body_key=body_key, visited=visited)
                 for op in (getattr(expr, "operands", []) or [])
             )
         if name == "MemberAccessExpression":
-            return self._rhs_is_plain_wire(getattr(expr, "value", None))
+            return self._rhs_is_plain_wire(getattr(expr, "value", None), body_key=body_key, visited=visited)
         # Any arithmetic / selection / call expression is combinational logic.
         return False
 
@@ -868,7 +1113,7 @@ class CdcRdcAnalyzer:
                 "pattern": "concat",
                 "source_expr": ext_core,
                 "source_keys": set(ext_syms),
-                "plain": self._rhs_is_plain_wire(ext_core),
+                "plain": self._rhs_is_plain_wire(ext_core, body_key=self.reg_info.get(key, {}).get("body_key")),
                 "loc": assign.get("loc")
                 or self.runner._node_location(assign.get("node")),
             }
@@ -923,7 +1168,7 @@ class CdcRdcAnalyzer:
                 "pattern": "element",
                 "source_expr": rhs,
                 "source_keys": set(syms),
-                "plain": self._rhs_is_plain_wire(rhs),
+                "plain": self._rhs_is_plain_wire(rhs, body_key=self.reg_info.get(key, {}).get("body_key")),
                 "loc": source_assign.get("loc")
                 or self.runner._node_location(source_assign.get("node")),
             }
@@ -1028,7 +1273,7 @@ class CdcRdcAnalyzer:
                     f"组合逻辑直接驱动 ASYNC_REG 同步链首级 '{head_name}'（CDC-10）；"
                     "同步器首级前不允许插入组合逻辑，请先寄存源信号或改为 XPM CDC。",
                 )
-        # (c) single source-domain FF fanning out to >=2 chains in same dest domain
+        # (c) single source-domain FF fanning out to >=2 chains/shift-syncs in same dest domain
         by_source = {}
         for chain in chains:
             head = chain["head"]
@@ -1036,7 +1281,8 @@ class CdcRdcAnalyzer:
             if dest_domain is None:
                 continue
             sources, _plain, assignment = self._async_reg_sources(head)
-            for src in sources:
+            body_key = self.async_reg_symbols.get(head, {}).get("body_key")
+            for src in self._resolve_plain_source_keys(body_key, sources):
                 src_info = self.reg_info.get(src)
                 if src_info is None:
                     continue
@@ -1044,6 +1290,21 @@ class CdcRdcAnalyzer:
                 if not src_domain or not self._is_async(src_domain, dest_domain):
                     continue
                 by_source.setdefault((src, dest_domain), []).append((chain, src, src_domain))
+        for skey, sinfo in self.shift_sync.items():
+            reg = self.reg_info.get(skey)
+            dest_domain = reg.get("domain") if reg else None
+            if dest_domain is None:
+                continue
+            body_key = self.async_reg_symbols.get(skey, {}).get("body_key")
+            entry = {"head": skey, "loc": sinfo.get("loc"), "domain": dest_domain}
+            for src in self._resolve_plain_source_keys(body_key, sinfo.get("source_keys", set())):
+                src_info = self.reg_info.get(src)
+                if src_info is None:
+                    continue
+                src_domain = src_info.get("domain")
+                if not src_domain or not self._is_async(src_domain, dest_domain):
+                    continue
+                by_source.setdefault((src, dest_domain), []).append((entry, src, src_domain))
         reported = set()
         for (src, dest_domain), items in by_source.items():
             if len(items) < 2 or (src, dest_domain) in reported:
@@ -1065,6 +1326,62 @@ class CdcRdcAnalyzer:
                 f"'{dest_domain}' 的 {len(items)} 条 ASYNC_REG 同步链（{heads}，CDC-11）；"
                 "请合并同步链或使用单一同步器后本地分发。",
             )
+
+    def _propagate_comb_reset_domains(self):
+        """Propagate async-reset source register metadata across combinational logic for M20."""
+        self.sym_reset_sources = {}
+        for rkey, rinfo in self.reg_info.items():
+            r_rst_key = rinfo.get("reset_key")
+            r_rst_name = rinfo.get("reset_name")
+            if r_rst_key is None and not r_rst_name:
+                continue
+            bkey = rinfo.get("body_key")
+            if bkey is None:
+                continue
+            self.sym_reset_sources.setdefault(bkey, {}).setdefault(rkey, set()).add(
+                (rkey, r_rst_key, r_rst_name)
+            )
+        for body_key in self.all_body_keys:
+            roots = self._comb_roots(body_key)
+            if not roots:
+                continue
+            root_assigns = []
+            for root in roots:
+                if _type_name(root) == "ContinuousAssignSymbol":
+                    assign = getattr(root, "assignment", None)
+                    if assign is not None:
+                        lhs_syms = self.runner._lhs_symbols(getattr(assign, "left", None))
+                        if lhs_syms:
+                            reads = [
+                                sym for sym, _n in self.runner._all_named_symbols(getattr(assign, "right", None))
+                                if _type_name(sym) != "ParameterSymbol"
+                            ]
+                            root_assigns.append((lhs_syms, reads))
+                else:
+                    for item in self._collect_block_assignments(root, input_port_keys=self._input_port_keys(body_key)):
+                        root_assigns.append((item["lhs"], item["reads"]))
+            bmap = self.sym_reset_sources.setdefault(body_key, {})
+            for _ in range(8):
+                changed = False
+                for lhs_syms, reads in root_assigns:
+                    propagated = set()
+                    for sym in reads:
+                        skey = self.runner._symbol_key(sym)
+                        if skey in self.xpm_safe or skey in self.async_reg_symbols:
+                            continue
+                        propagated |= bmap.get(skey, set())
+                    if not propagated:
+                        continue
+                    for lhs in lhs_syms:
+                        lkey = self.runner._symbol_key(lhs)
+                        if lkey in self.xpm_safe or lkey in self.async_reg_symbols:
+                            continue
+                        cur = bmap.setdefault(lkey, set())
+                        if not propagated.issubset(cur):
+                            cur.update(propagated)
+                            changed = True
+                if not changed:
+                    break
 
     # ---- M18 / M20 crossing analysis ---------------------------------------
     def _analyze_crossings(self, chains, safe_chain_keys):
@@ -1136,58 +1453,70 @@ class CdcRdcAnalyzer:
                                                 "请插入 XPM CDC/FIFO 或两级同步器。",
                                             )
                     # ---------------- M20 ----------------
-                    if src_info is None:
+                    if src_key in self.xpm_safe or src_key in safe_sources:
                         continue
-                    src_reset_key = src_info.get("reset_key")
-                    src_reset_name = src_info.get("reset_name")
-                    if src_reset_key is None and src_reset_name is None:
-                        continue
-                    # Same reset domain -> not RDC
-                    same_reset = False
-                    if reset_key is not None and src_reset_key is not None:
-                        if reset_key == src_reset_key:
-                            same_reset = True
-                    if reset_name and src_reset_name and _norm_name(reset_name) == _norm_name(src_reset_name):
-                        same_reset = True
-                    if same_reset:
-                        continue
-                    # Skip synchronizer / XPM boundaries.
                     if any(k in safe_chain_keys or k in self.async_reg_symbols for k in dest_syms):
-                        continue
-                    if src_key in self.xpm_safe:
                         continue
                     if not dest_syms:
                         continue
-                    dest_key = dest_syms[0]
-                    pair = (dest_key, src_key)
-                    if pair in reported_m20:
-                        continue
-                    reported_m20.add(pair)
-                    loc = assign.get("loc") or src_info.get("loc")
-                    if loc is None:
-                        continue
-                    dest_info = self.reg_info.get(dest_key, {})
-                    dest_type = dest_info.get("type")
-                    is_enum = _type_name(dest_type) == "EnumType"
-                    dest_name = dest_info.get("name") or ",".join(
-                        str(getattr(s, "name", "")) for s in lhs_list
-                    )
-                    src_name = src_info.get("name", src_key)
-                    reset_desc = (
-                        f"无异步复位" if reset_key is None and not reset_name
-                        else f"复位 '{reset_name or reset_key}'"
-                    )
-                    reason = (
-                        f"复位域交叉（RDC）：源寄存器 '{src_name}' 由异步复位 "
-                        f"'{src_reset_name or src_reset_key}' 驱动，却驱动目的寄存器 "
-                        f"'{dest_name}'（{reset_desc}）；请统一复位域或插入复位同步/隔离。"
-                    )
-                    if is_enum:
-                        self.runner._add("M20", loc, reason)
+                    m20_sources = []
+                    if src_info is not None:
+                        srk = src_info.get("reset_key")
+                        srn = src_info.get("reset_name")
+                        if srk is not None or srn:
+                            m20_sources.append((src_key, srk, srn))
                     else:
-                        self.runner._add(
-                            "M20", loc, reason, warning_level="info", status="review"
+                        m20_sources.extend(
+                            sorted(
+                                self.sym_reset_sources.get(block["body_key"], {}).get(src_key, ()),
+                                key=lambda x: str(x[0]),
+                            )
                         )
+                    if not m20_sources:
+                        continue
+                    dest_key = dest_syms[0]
+                    for orig_src_key, src_reset_key, src_reset_name in m20_sources:
+                        if orig_src_key in self.xpm_safe or orig_src_key in safe_sources:
+                            continue
+                        # Same reset domain -> not RDC
+                        same_reset = False
+                        if reset_key is not None and src_reset_key is not None:
+                            if reset_key == src_reset_key:
+                                same_reset = True
+                        if reset_name and src_reset_name and _norm_name(reset_name) == _norm_name(src_reset_name):
+                            same_reset = True
+                        if same_reset:
+                            continue
+                        pair = (dest_key, orig_src_key)
+                        if pair in reported_m20:
+                            continue
+                        reported_m20.add(pair)
+                        orig_info = self.reg_info.get(orig_src_key, {})
+                        loc = assign.get("loc") or orig_info.get("loc")
+                        if loc is None:
+                            continue
+                        dest_info = self.reg_info.get(dest_key, {})
+                        dest_type = dest_info.get("type")
+                        is_enum = _type_name(dest_type) == "EnumType"
+                        dest_name = dest_info.get("name") or ",".join(
+                            str(getattr(s, "name", "")) for s in lhs_list
+                        )
+                        src_name = orig_info.get("name", orig_src_key)
+                        reset_desc = (
+                            "无异步复位" if reset_key is None and not reset_name
+                            else f"复位 '{reset_name or reset_key}'"
+                        )
+                        reason = (
+                            f"复位域交叉（RDC）：源寄存器 '{src_name}' 由异步复位 "
+                            f"'{src_reset_name or src_reset_key}' 驱动，却驱动目的寄存器 "
+                            f"'{dest_name}'（{reset_desc}）；请统一复位域或插入复位同步/隔离。"
+                        )
+                        if is_enum:
+                            self.runner._add("M20", loc, reason)
+                        else:
+                            self.runner._add(
+                                "M20", loc, reason, warning_level="info", status="review"
+                            )
 
 
 def info_domain(async_info, reg_info):

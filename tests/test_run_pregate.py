@@ -669,7 +669,8 @@ class RunPregateTests(unittest.TestCase):
         cache_path = sub / "build/demo_ip/est_timing_cache.json"
         self.yosys_result = _yosys_result("pass", risk="HIGH")
 
-        rc, out = self._run(["run", "sim", mod])
+        # run synth hard-blocks on Yosys HIGH risk and caches report
+        rc, out = self._run(["run", "synth", mod])
         self.assertEqual(rc, 1, out)
         self.assertEqual((self.verilator_calls, self.yosys_calls), (1, 1))
         self.assertEqual(self.launches, [])
@@ -677,17 +678,25 @@ class RunPregateTests(unittest.TestCase):
         self.assertIn("--allow-high-risk", out)
         self.assertIn("--skip-est", out)
 
-        rc2, out2 = self._run(["run", "sim", mod])
+        rc2, out2 = self._run(["run", "synth", mod])
         self.assertEqual(rc2, 1, out2)
         self.assertEqual((self.verilator_calls, self.yosys_calls), (1, 1))
         self.assertIn("(cached)", out2)
         self.assertEqual(self.launches, [])
 
-        rc3, out3 = self._run(["run", "sim", mod, "--allow-high-risk"])
+        rc3, out3 = self._run(["run", "synth", mod, "--allow-high-risk"])
         self.assertEqual(rc3, 0, out3)
         self.assertEqual((self.verilator_calls, self.yosys_calls), (1, 1))
         self.assertIn("(cached)", out3)
         self.assertEqual(len(self.launches), 1)
+
+        # run sim warns (does not block) on Yosys HIGH risk so functional bring-up is not stalled,
+        # while still hard-blocking Verilator errors/blocking warnings
+        rc_sim, out_sim = self._run(["run", "sim", mod])
+        self.assertEqual(rc_sim, 0, out_sim)
+        self.assertIn("WARN", out_sim)
+        self.assertIn("sim 阶段仅告警放行", out_sim)
+        self.assertEqual(len(self.launches), 2)
 
     def test_priority_unavailable_plus_yosys_high_still_blocks(self):
         report = {"results": [{

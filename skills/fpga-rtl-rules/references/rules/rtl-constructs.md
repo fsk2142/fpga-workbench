@@ -42,7 +42,7 @@ case/casez/casex 通常明确 default；已有完整性依据且项目允许无 
 
 新写精确译码优先普通 `case`。需要集合、范围或仅在标签侧使用通配且目标工具支持时，可用 SV `case (expr) inside`。范围写 `[a:b]`，标签分隔冒号按 R34；使用该语句仍须核对 X/Z 与重叠项的首个匹配行为。Vivado UG901 将集合匹配 `case` 列为不支持，用于其可综合代码时可用定宽标签或明确的条件范围。禁止机械替换既有 `casex`/`casez`，它们的 X/Z 通配语义可能是原设计契约。
 
-`unique` 要证明各项互斥，并核对合法输入范围及默认分支；`priority` 要证明覆盖完整，重叠时验证分支优先次序。两者都应有覆盖相关合法和边界情形的仿真。`case` 的 `default` 仍按本条默认项要求处理，`if` 的 `else` 按实际默认行为书写。现有 `unique0` 按允许无匹配的互斥语义核对。修饰符与后随 `case`/`if` 间留一个空格。参见 [IEEE 1800-2023 §12](https://standards.ieee.org/ieee/1800/7743/)、[Vivado UG901 case 说明](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Case-Statement)和[构造支持表](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/SystemVerilog-Constructs)。
+`unique` 在 Vivado 综合中等价于隐式 `full_case + parallel_case`（会直接假设分支互斥且完备并裁掉未覆盖态保护，极易引发仿综分歧）；**除已数学证明互斥且完备的译码外，日常 RTL 默认只写普通 `case` + `default`，禁止随手加 `unique`**。`priority` 须证明覆盖完整并验证重叠分支优先级。两者均须配套覆盖合法与边界情形的仿真。`case` 的 `default` 仍按本条默认项要求处理，`if` 的 `else` 按实际默认行为书写。现有 `unique0` 按允许无匹配的互斥语义核对。修饰符与后随 `case`/`if` 间留一个空格。参见 [IEEE 1800-2023 §12](https://standards.ieee.org/ieee/1800/7743/)、[Vivado UG901 case 说明](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Case-Statement)和[构造支持表](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/SystemVerilog-Constructs)。
 
 ## R34 case 项标签与分隔冒号
 
@@ -140,7 +140,7 @@ SV 常量连接遵守 R30 的宽度边界；接口端口连接匹配该端口要
 
 ## V29b 禁止 full_case / parallel_case 综合指导注释
 
-可综合 RTL 禁止书写 `// synopsys full_case`、`// synopsys parallel_case`、`// synthesis full_case` 等仅作用于综合、不影响仿真的指导注释，避免综合网表与前仿真严重分歧；请补齐完备 `default` 分支或改写为显式互斥条件（注：本条为 FSK 团队强制仿综一致政策，严于部分厂商综合指导模板如高云 SUG949 中对综合属性的介绍）。
+可综合 RTL 禁止书写 `// synopsys full_case`、`// synopsys parallel_case`、`// synthesis full_case` 等仅作用于综合、不影响仿真的指导注释，避免综合网表与前仿真严重分歧；请补齐完备 `default` 分支或改写为显式互斥条件（注：本条为 FPGAWorkbench 强制仿综一致政策，严于部分厂商综合指导模板如高云 SUG949 中对综合属性的介绍）。
 
 ## V30a 可综合 RTL 禁止仿真延时
 
@@ -160,11 +160,11 @@ SV 常量连接遵守 R30 的宽度边界；接口端口连接匹配该端口要
 
 ## V31 可综合 SV 函数显式声明 automatic
 
-SystemVerilog 文件中可综合 `function` 必须显式声明为 `function automatic`（默认 `static` 生命周期在多调用点并发求值时会共享局部变量引发串扰）。`import`/`export`/`extern` 原型及仿真保护区域不在此列。
+SystemVerilog 文件中可综合 `function` 必须显式声明为 `function automatic`（默认 `static` 生命周期在多调用点并发求值时会共享局部变量引发串扰），且**必须保持纯函数化：严禁读取未通过形参传入的模块级信号**（否则在仿真器中该外部信号不会进入 `always_comb` 敏感列表，导致前仿漏触发、综合却连线的严重仿综分歧）。`import`/`export`/`extern` 原型及仿真保护区域不在此列。
 
 ## V32a 禁止手工组合逻辑门控或切换时钟
 
-禁止在 `assign` 或组合过程（`always_comb`/`always @*`）中用组合逻辑（`&`/`|`/`^`/`?`/`~`/`!`）或条件分支（`if`/`case` 多分支赋时钟）直接门控、反相或切换时钟网络（会产生毛刺、时钟偏斜与 `TIMING-14` 保持违例），须改用触发器 CE 使能或例化 `BUFGCE`/`BUFGMUX` 原语；非时钟网络请调整命名或用 `// WAIVE[V32a]:` 说明。CLI 使用 `--rule V32` 可同时展开 `V32a`/`V32b`。
+禁止在 `assign` 或组合过程（`always_comb`/`always @*`）中用组合逻辑（`&`/`|`/`^`/`?`/`~`/`!`）或条件分支（`if`/`case` 多分支赋时钟）直接门控、反相或切换时钟网络（会产生毛刺、时钟偏斜与 `TIMING-14` 保持违例），须改用触发器 CE 使能或例化 `BUFGCE`/`BUFGMUX` 原语；本条为不可豁免硬件红线（非时钟网络请调整命名避免误匹配时钟后缀）。CLI 使用 `--rule V32` 可同时展开 `V32a`/`V32b`。
 
 ## V32b 同一模块禁止混用同一时钟正负沿
 
@@ -180,15 +180,15 @@ SystemVerilog 文件中可综合 `function` 必须显式声明为 `function auto
 
 ## V35a 同模块禁止对同一复位信号混用同步与异步复位
 
-同一模块内对同一复位信号必须统一采用同步复位或异步复位（对应 AMD RST-1），禁止在部分 `always_ff` 中挂入异步敏感表、又在另一些 `always_ff` 中仅作同步复位判断（会导致控制集分裂、复位释放时序错位与 RDC 风险）；标准的异步置位/同步释放复位同步桥或复位发射寄存器块自动放行。确需异构复位策略时请隔离时钟/复位域或加 `// WAIVE[V35a]:` 说明。CLI 使用 `--rule V35` 可同时展开 `V35a`/`V35b`/`V35c`。
+同一模块内对同一复位信号必须统一采用同步复位或异步复位（对应 AMD RST-1），禁止在部分 `always_ff` 中挂入异步敏感表、又在另一些 `always_ff` 中仅作同步复位判断（会导致控制集分裂、复位释放时序错位与 RDC 风险）；标准的异步置位/同步释放复位同步桥或复位发射寄存器块自动放行。本条为不可豁免硬件红线，确需异构复位策略时请拆分独立时钟/复位子模块隔离。CLI 使用 `--rule V35` 可同时展开 `V35a`/`V35b`/`V35c`。
 
 ## V35b 同一时序块禁止同时挂多个异步复位或置位事件
 
-同一 `always_ff` / 边沿 `always` 敏感表中禁止挂接两个及以上异步控制事件（如 `@(posedge i_clk or negedge i_rst_n or posedge i_set)`，对应 AMD RST-4）。AMD FPGA 触发器不原生支持同 FF 独立异步置位与复位，易综合出锁存器或额外门控延迟；请改用单一异步复位配合同步置位/清零，确需保留请加 `// WAIVE[V35b]:` 说明。
+同一 `always_ff` / 边沿 `always` 敏感表中禁止挂接两个及以上异步控制事件（如 `@(posedge i_clk or negedge i_rst_n or posedge i_set)`，对应 AMD RST-4）。AMD FPGA 触发器不原生支持同 FF 独立异步置位与复位，易综合出锁存器或额外门控延迟；本条为不可豁免硬件红线，请改用单一异步复位配合同步置位/清零。
 
 ## V35c 复位 _n 后缀与敏感沿及条件极性一致
 
-低有效复位信号（`*_n`/`*_ni`/`*rstn`/`*resetn`/`*nrst`）在异步敏感表中必须配 `negedge`、在复位分支必须配负逻辑（`if (!rst_n)` 或 `if (rst_n == 1'b0)`）；高有效复位信号（不带低有效后缀）必须配 `posedge` 与正逻辑（`if (rst)` 或 `if (rst == 1'b1)`），拦截因命名与极性反写导致的致命复位失效或常驻复位。仅在识别为复位分支（`then`、`else` 常量复位分支、链式 `else if` 常量复位分支及纯常量复位分支内的 `&&`/`||` 复合复位条件）时核对有效极性，合法但复位位于 `else` 分支的同步复位写法（如 `if (i_rst_n) q <= d; else q <= 1'b0;`）不误报极性错误；同步复位中 `then`/`else` 两侧均为纯常量赋值时，若条件与后缀极性一致则直接放行，仅当极性相反且无法静态区分复位支时降级为 `review` 提示。特殊场景可用 `// WAIVE[V35c]:` 说明。
+低有效复位信号（`*_n`/`*_ni`/`*rstn`/`*resetn`/`*nrst`）在异步敏感表中必须配 `negedge`、在复位分支必须配负逻辑（`if (!rst_n)` 或 `if (rst_n == 1'b0)`）；高有效复位信号（不带低有效后缀）必须配 `posedge` 与正逻辑（`if (rst)` 或 `if (rst == 1'b1)`），拦截因命名与极性反写导致的致命复位失效或常驻复位。仅在识别为复位分支（`then`、`else` 常量复位分支、链式 `else if` 常量复位分支及纯常量复位分支内的 `&&`/`||` 复合复位条件）时核对有效极性，合法但复位位于 `else` 分支的同步复位写法（如 `if (i_rst_n) q <= d; else q <= 1'b0;`）不误报极性错误；同步复位中 `then`/`else` 两侧均为纯常量赋值时，若条件与后缀极性一致则直接放行，仅当极性相反且无法静态区分复位支时降级为 `review` 提示。本条为不可豁免硬件红线，请保持命名后缀与实际复位极性严格一致。
 
 ## SystemVerilog 接口与包导入
 
@@ -210,7 +210,7 @@ always_ff @( posedge i_clk ) begin
 end
 ```
 
-在该过程内另加 `valid_r <= i_valid;` 会违反 V9，即使两者使能相同。固定 8 位端口连接 `{8{1'b0}}` 违反 V21；先定义 8 位具名常量再连接。参数化端口的复制例外必须有真实绑定证据。
+在该无复位数据过程内另加需复位的控制位 `valid_r <= i_valid;`（或在同一 `always_ff` 中对 `valid_r` 写复位而对 `data_d` 不写复位）会违反 V9，因为两类寄存器复位策略不同，混写会导致 Vivado 给无复位数据寄存器注入额外复位控制集；同为无复位的数据寄存器（或同为带复位的控制寄存器）则可按 V9 共享同一 `always_ff`。固定 8 位端口连接 `{8{1'b0}}` 违反 V21；先定义 8 位具名常量再连接。参数化端口的复制例外必须有真实绑定证据。
 
 下面的实例覆盖一个参数，连接时钟，并显式空接可舍弃的输出。三个连接项的左括号均在第 69 列，右括号均在第 81 列。
 

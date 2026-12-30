@@ -10,8 +10,8 @@
 | **上游反压封锁** | 校准完成前同步封锁全部 `awvalid`/`arvalid` 与上游 `s_ready`，禁止提前握手吞包 | 只封锁主通道不封锁 `s_ready`，上游提前丢包或残留有效拍 |
 | **非对齐起始地址** | `awaddr[2:0]` 作为 64-bit 总线 3-bit 字节车道偏移，用 3 级常量移位桶形网络替代宽动态移位（M17b） | 直接 `wdata << {addr[2:0], 3'b000}` 触发 64-bit 动态移位告警并浪费 LUT |
 | **窄突发 WSTRB** | 上游已完成跨 64-bit 边界拆分；仅首拍按车道偏移移位并乘 active-high 前导/收尾允许掩码，后续对齐拍不重复移位 | WSTRB 未随首拍移位、后续拍重复移位或掩码极性混用，越界写坏相邻 DDR 单元 |
-| **多 Outstanding 门控** | 2-bit 精确加减统计同拍双发/双回；`OS_MAX <= (1 << CNT_W) - 2` 并预留双发裕量，响应回收递减；同 ID 严格保序 | 用 `||` 合并事件导致同拍双发计数漂移或满额仍发射，AXI 从机响应队列溢出 |
-| **跨 ID 读回重排** | 按 `rid` 索引 `2^RID_W` 个槽位缓存读数据与有效位，`rready` 仅由目标槽位空闲决定；消费端按 `consume_rid` 读出并清位 | 假定跨 ID 乱序按发序返回，或用非队头 rid 阻塞 MIG R 通道导致重排死锁 |
+| **独立读写在途门控** | AXI4 读写通道完全独立，分别维护 `aw_os_cnt` 与 `ar_os_cnt`，按各自 `AW_OS_MAX`/`AR_OS_MAX` 满额运行无互锁；读通道须对整突发每一拍 `RRESP` 逐拍粘滞合并（严禁只查 `RLAST` 拍） | 读写混用一个 `os_cnt` 互相阻塞且硬扣 `-2` 跑不满带宽；只查末拍 `RRESP` 漏报中途 `SLVERR` |
+| **跨 ID 读回重排** | 严禁用 `i_r_id` 组合索引 `slot_valid` 驱动 `m_axi_rready`（防 `rvalid=0` 时 X 态污染与高频长组合回环）；多拍突发（`ARLEN>0`）须按 `rid` 建 FIFO 或预留整突发信用，由**寄存的全局/信用空闲标志**驱动 `m_axi_rready` | 组合 `rready = !slot_valid[i_r_id]` 导致 X 态传播、300+ MHz 跨互连违例，且单拍槽位在突发读下直接失效 |
 
 - 协议前提：本卡面向 MIG 用户接口 AXI4 从机侧的上游主控逻辑，禁止修改 MIG 内部协议接法；默认单 `ui_clk` 域，上游已按 64-bit 边界拆分突发。
 - 复位策略：校准门控、车道偏移锁存、Outstanding 计数与重排有效位全部同步低有效复位；`calib_gate` 复位为 0 保证上电零请求。
@@ -23,47 +23,29 @@
 
 ```systemverilog
 // ==================== P18-A：MIG init_calib_complete 门控（跨域 2FF ASYNC_REG 后寄存） ====================
-(* ASYNC_REG = "TRUE" *) logic calib_meta;
-(* ASYNC_REG = "TRUE" *) logic calib_sync;
+(* ASYNC_REG = "TRUE" *) logic calib_meta, calib_sync;
 logic calib_gate;
 // CDC: 校准完成信号若来自非 ui_clk 域先 2 级同步并禁止被综合复制与组合前级（V27/M19b/M19c）
 always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin calib_meta <= 1'b0; end
-    else            begin calib_meta <= i_calib_complete; end
-end
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin calib_sync <= 1'b0; end
-    else            begin calib_sync <= calib_meta; end
-end
-// CTRL: 同 ui_clk 域直接寄存门控：校准完成前封锁全部 AW/AR 请求与上游 s_ready
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin calib_gate <= 1'b0; end
-    else            begin calib_gate <= calib_sync; end
+    if ( !i_rst_n ) begin calib_meta <= 1'b0; calib_sync <= 1'b0; calib_gate <= 1'b0; end
+    else            begin calib_meta <= i_calib_complete; calib_sync <= calib_meta; calib_gate <= calib_sync; end
 end
 assign m_axi_awvalid = i_awvalid_src && calib_gate;
 assign m_axi_arvalid = i_arvalid_src && calib_gate;
 assign o_s_ready     = i_rst_n && i_s_ready_src && calib_gate;
 // ==================== P18-B：非对齐起始地址与窄突发字节车道移位（64-bit / STRB_W=8） ====================
-// 协议约定：上游已完成跨 64-bit 边界拆分，本模块只负责首拍按车道偏移移位
-localparam int unsigned STRB_W = 8;
-localparam int unsigned LANE_W = 3;
-logic [LANE_W-1:0]     lane_off;
-logic                  is_first_beat;
-logic [63:0]           wdata_s0;
-logic [63:0]           wdata_s1;
-logic [63:0]           wdata_shifted;
-logic [STRB_W-1:0]     wstrb_s0;
-logic [STRB_W-1:0]     wstrb_s1;
-logic [STRB_W-1:0]     wstrb_shifted;
+localparam int unsigned STRB_W = 8, LANE_W = 3;
+logic [LANE_W-1:0] lane_off;
+logic is_first_beat;
+logic [63:0] wdata_s0, wdata_s1, wdata_shifted;
+logic [STRB_W-1:0] wstrb_s0, wstrb_s1, wstrb_shifted;
 // PIPE: 起始地址低 3 位锁存为字节车道偏移，首拍标志在首个 W 握手后清零
 always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin lane_off <= '0; end
-    else if ( i_req_load ) begin lane_off <= i_awaddr[2:0]; end
-end
-always_ff @( posedge i_clk ) begin
-    if ( !i_rst_n ) begin is_first_beat <= 1'b0; end
-    else if ( i_req_load ) begin is_first_beat <= 1'b1; end
-    else if ( i_w_fire && is_first_beat ) begin is_first_beat <= 1'b0; end
+    if ( !i_rst_n ) begin lane_off <= '0; is_first_beat <= 1'b0; end
+    else begin
+        if ( i_req_load ) begin lane_off <= i_awaddr[2:0]; is_first_beat <= 1'b1; end
+        else if ( i_w_fire && is_first_beat ) begin is_first_beat <= 1'b0; end
+    end
 end
 // 3 级常量移位桶形网络：首拍按 lane_off 移位，后续对齐拍不重复移位（规避 M17b）
 assign wdata_s0      = ( is_first_beat && lane_off[2] ) ? (i_wdata_aligned << 32) : i_wdata_aligned;
@@ -75,43 +57,53 @@ assign wstrb_s0      = ( is_first_beat && lane_off[2] ) ? {i_wstrb_aligned[3:0],
 assign wstrb_s1      = ( is_first_beat && lane_off[1] ) ? {wstrb_s0[5:0], 2'b00}         : wstrb_s0;
 assign wstrb_shifted = ( is_first_beat && lane_off[0] ) ? {wstrb_s1[6:0], 1'b0}         : wstrb_s1;
 assign m_axi_wstrb   = wstrb_shifted & i_wstrb_lead_en & i_wstrb_tail_en;
-// ==================== P18-C：多 Outstanding 计数门控与跨 ID 读回重排 ====================
+// ==================== P18-C：读写独立 Outstanding 门控、逐拍 RRESP 粘滞与寄存 rready 读重排 ====================
 localparam int unsigned CNT_W = 4;
-localparam int unsigned OS_MAX_I = 8;
-localparam logic [CNT_W-1:0] OS_MAX = CNT_W'(OS_MAX_I);
-logic [CNT_W-1:0] os_cnt;
-logic [1:0]       os_inc;
-logic [1:0]       os_dec;
-// 2-bit 精确加减：同拍双发/双回各按 0/1/2 计入，绝不因 || 丢失一次事件
-assign os_inc = {1'b0, i_aw_fire} + {1'b0, i_ar_fire};
-assign os_dec = {1'b0, i_b_fire} + {1'b0, i_r_last_fire};
+localparam int unsigned AW_OS_MAX_I = 8;
+localparam int unsigned AR_OS_MAX_I = 8;
+localparam logic [CNT_W-1:0] AW_OS_MAX = CNT_W'(AW_OS_MAX_I);
+localparam logic [CNT_W-1:0] AR_OS_MAX = CNT_W'(AR_OS_MAX_I);
+logic [CNT_W-1:0] aw_os_cnt;
+logic [CNT_W-1:0] ar_os_cnt;
+logic             rresp_err_sticky;
+// CTRL: 写通道与读通道在途计数彻底解耦，满额运行无读写互锁；逐拍粘滞合并 RRESP 非 OKAY 响应
 always_ff @( posedge i_clk ) begin
     if ( !i_rst_n ) begin
-        os_cnt <= '0;
+        aw_os_cnt        <= '0;
+        ar_os_cnt        <= '0;
+        rresp_err_sticky <= 1'b0;
     end else begin
-        os_cnt <= os_cnt + CNT_W'(os_inc) - CNT_W'(os_dec);
+        if ( i_aw_fire && (!i_b_fire) ) begin
+            aw_os_cnt <= aw_os_cnt + CNT_W'(1'b1);
+        end else if ( (!i_aw_fire) && i_b_fire ) begin
+            aw_os_cnt <= aw_os_cnt - CNT_W'(1'b1);
+        end
+        if ( i_ar_fire && (!i_r_last_fire) ) begin
+            ar_os_cnt <= ar_os_cnt + CNT_W'(1'b1);
+        end else if ( (!i_ar_fire) && i_r_last_fire ) begin
+            ar_os_cnt <= ar_os_cnt - CNT_W'(1'b1);
+        end
+        if ( i_r_fire && (i_rresp_mig != 2'b00) ) begin
+            rresp_err_sticky <= 1'b1;
+        end else if ( i_err_clr ) begin
+            rresp_err_sticky <= 1'b0;
+        end
     end
 end
-// 允许位预留双发裕量：同拍 AW/AR 双发时 os_cnt 最多到 OS_MAX，不溢出
-assign o_aw_allow = (os_cnt <= (OS_MAX - CNT_W'(2'd2))) && calib_gate;
-assign o_ar_allow = (os_cnt <= (OS_MAX - CNT_W'(2'd2))) && calib_gate;
-// 读回重排缓存：按 rid 索引真实槽位，消费端按 consume_rid 读出并清位
+assign o_aw_allow = (aw_os_cnt < AW_OS_MAX) && calib_gate;
+assign o_ar_allow = (ar_os_cnt < AR_OS_MAX) && calib_gate;
+// 跨 ID 读回重排（单拍槽位仅适用于 ARLEN==0；DDR4 多拍突发须按 rid 例化每 ID 独立 FIFO 或整突发信用池）
+// 关键：m_axi_rready 仅由寄存/非 rid 索引的保守空槽标志驱动，彻底根除 i_r_id 为 X 时的污染与高频组合回环
 localparam int unsigned RID_W = 2;
 localparam int unsigned SLOT_NUM = (1 << RID_W);
 logic [SLOT_NUM-1:0] slot_valid;
 logic [63:0]         rdata_slot [0:SLOT_NUM-1];
-// 目标 rid 槽位空闲即拉高 rready，避免首拍自锁或用非队头 rid 阻塞 MIG R 通道
-assign m_axi_rready = i_rst_n && (!slot_valid[i_r_id]);
-// PIPE: 响应落位：仅在 MIG R 拍握手时将数据写入对应 rid 槽位
-always_ff @( posedge i_clk ) begin
-    if ( i_r_fire ) begin
-        rdata_slot[i_r_id] <= i_rdata_mig;
-    end
-end
-// PIPE: 有效位寄存：MIG R 拍落位与消费握手清位同属一个 always_ff（V9）
+logic                rready_all_free;
+// CTRL: 当发往 MIG 的在途 rid 均预留对应空闲槽位（且禁止重复发射占用中 rid）时，寄存的 rready 可无组合回环常开
 always_ff @( posedge i_clk ) begin
     if ( !i_rst_n ) begin
-        slot_valid <= '0;
+        slot_valid      <= '0;
+        rready_all_free <= 1'b0;
     end else begin
         if ( o_rsp_valid && i_rsp_ready ) begin
             slot_valid[i_consume_rid] <= 1'b0;
@@ -119,6 +111,14 @@ always_ff @( posedge i_clk ) begin
         if ( i_r_fire ) begin
             slot_valid[i_r_id] <= 1'b1;
         end
+        rready_all_free <= calib_gate && (~(&slot_valid));
+    end
+end
+assign m_axi_rready = rready_all_free;
+// DATA: 响应落位：仅在 MIG R 拍握手时将数据写入对应 rid 槽位（无复位数据块）
+always_ff @( posedge i_clk ) begin
+    if ( i_r_fire ) begin
+        rdata_slot[i_r_id] <= i_rdata_mig;
     end
 end
 // 消费端：槽位有效时输出对应 rid 的缓存数据
@@ -127,7 +127,7 @@ assign o_rsp_data  = rdata_slot[i_consume_rid];
 ```
 
 - 宽总线数据移位采用 3 级常量移位桶形网络（`<< 32`/`<< 16`/`<< 8`），实测 0 `M17b`；若位宽升到 128-bit 请同步扩展为 4 级并保持移位量为常量。
-- 重排缓存深度必须为 `2^RID_W`；每个 `rid` 独立槽位，消费端按 `consume_rid` 读取并在握手时清位，避免非队头 `rid` 阻塞 MIG R 通道。
+- 单拍重排槽位仅适用于 `ARLEN = 0` 且发射端已按 `slot_valid[ar_id] == 0` 预留槽位的场景；常规 DDR4 多拍突发读（`ARLEN > 0`）须按 `rid` 分配独立 FIFO（或共享 BRAM 按 ID 链表/分块）并用整突发信用门控 `arvalid`，使 `m_axi_rready` 恒由寄存信用信号驱动，绝不组合依赖 `i_r_id`。
 
 ## 3. 禁区与反例
 
@@ -146,7 +146,7 @@ assign m_axi_wstrb   = i_wstrb_aligned;
 
 ## 4. 落地与验收
 
-1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 隔离带复位控制寄存器与无复位数据载荷。
 2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 0 `serious` 且无 `M17b`/`M19b`/`M29a`/`M29b`。
 3. 仿真覆盖校准未完成封锁、跨域同步、非对齐起始地址、窄突发末拍收尾、在途满额反压与跨 ID 乱序回包。
 4. OOC 与板级实现后执行 `fpga_wb.py doc update-impl <board_prj>`，核对 DDR 时序与校准完成门控路径。

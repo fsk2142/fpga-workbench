@@ -82,6 +82,7 @@ assign o_vld = vld_pipe[3];
 assign o_p   = acc_s3;
 ```
 
+- **多抽头 FIR 转置结构（Transposed FIR + `PCIN`/`PCOUT` 专用级联）**：多抽头滤波/卷积优先采用转置结构（广播输入采样 `x` 经 `AREG/BREG` 乘系数后沿 `PCOUT -> PCIN` 逐级累加），使整条乘加链完全走 DSP48E2/DSP58 芯片专用硅内级联通道，0 Fabric 加法树 LUT、最高主频可达硬核上限。
 - 超原生位宽：32 × 32 有符号需 4 颗 DSP 级联，每级显式保留 1 拍 `PREG`，高段操作数补齐对称延迟。
 - 输入流水链可加 `(* srl_style = "register" *)` 防止被压缩为 SRL 而破坏硬核吸收。
 - Versal 统一异步复位仅允许全链一致使用，禁止一部分同步、一部分异步混用。

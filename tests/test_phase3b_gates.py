@@ -776,9 +776,9 @@ class DocIntegrationTests(unittest.TestCase):
                     {
                         "metrics": {
                             "conditions": {"waived": True, "reason": "异步复位路径不可控"},
-                            "statements": {"threshold": 90.0},
-                            "branches": {"threshold": 80.0},
-                            "expressions": {"threshold": 80.0},
+                            "statements": {"threshold": 90.0, "reason": "防错分支不可达"},
+                            "branches": {"threshold": 80.0, "reason": "防错分支不可达"},
+                            "expressions": {"threshold": 80.0, "reason": "防错分支不可达"},
                         }
                     },
                     ensure_ascii=False,
@@ -969,7 +969,7 @@ Total coverage (filtered view): 90.00%
                 json.dumps(
                     {
                         "metrics": {
-                            "conditions": {"threshold": 80.0, "profile": "CDC_RDC"},
+                            "conditions": {"threshold": 80.0, "profile": "CDC_RDC", "reason": "CDC 单侧条件不可控"},
                             "branches": {"waived": True, "reason": "架构约束"},
                         }
                     },
@@ -996,6 +996,7 @@ Total coverage (filtered view): 90.00%
     Statements                      30        29         1         1    96.67%
     FSM States                       4         4         0         1   100.00%
     FSM Transitions                  8         8         0         1   100.00%
+    Covergroup Bins                 16        16         0         1   100.00%
 
 Total coverage (filtered view): 88.00%
 """
@@ -1045,6 +1046,63 @@ Total coverage (filtered view): 88.00%
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertNotIn("Traceback", proc.stderr)
                     self.assertIn("error", proc.stderr.lower())
+
+    def test_cov_parser_totals_anchor_no_assertion_waive_and_nonempty_reason(self):
+        # Every profile must enforce both directives and covergroup_bins
+        for profile, thresholds in cov_parser.PROFILE_THRESHOLDS.items():
+            with self.subTest(profile=profile):
+                self.assertIn("directives", thresholds)
+                self.assertIn("covergroup_bins", thresholds)
+
+        # Per-instance 100% rows before Coverage Report Totals must NOT shadow final Totals
+        multi_inst_report = """Instance /tb_top/u_tiny:
+    Enabled Coverage              Bins      Hits    Misses    Weight  Coverage
+    ----------------              ----      ----    ------    ------  --------
+    Assertions                       1         1         0         1   100.00%
+    Directives                       1         1         0         1   100.00%
+    Branches                         2         2         0         1   100.00%
+    Conditions                       2         2         0         1   100.00%
+    Expressions                      2         2         0         1   100.00%
+    Statements                       2         2         0         1   100.00%
+    FSM States                       2         2         0         1   100.00%
+    FSM Transitions                  2         2         0         1   100.00%
+    Covergroup Bins                  2         2         0         1   100.00%
+
+Coverage Report Totals BY INSTANCES: Number of Instances 2
+
+    Enabled Coverage              Bins      Hits    Misses    Weight  Coverage
+    ----------------              ----      ----    ------    ------  --------
+    Assertions                       2         1         1         1    50.00%
+    Directives                       2         2         0         1   100.00%
+    Branches                        10         7         3         1    70.00%
+    Conditions                      10         9         1         1    90.00%
+    Expressions                     10         9         1         1    90.00%
+    Statements                      10        10         0         1   100.00%
+    FSM States                       4         4         0         1   100.00%
+    FSM Transitions                  4         4         0         1   100.00%
+    Covergroup Bins                 10        10         0         1   100.00%
+
+Total coverage (filtered view): 82.00%
+"""
+        parsed = cov_parser.parse_vcover_summary(multi_inst_report)
+        self.assertAlmostEqual(parsed["metrics"]["assertions"]["coverage"], 50.0)
+        self.assertAlmostEqual(parsed["metrics"]["branches"]["coverage"], 70.0)
+
+        # Waiving assertions or giving empty reason for branches must BOTH be rejected
+        bad_waivers = {
+            "assertions": {"waived": True, "reason": "企图绕过断言"},
+            "branches": {"waived": True, "reason": "   "},
+        }
+        ev = cov_parser.evaluate_coverage(parsed, profile="CTRL_FSM", waivers=bad_waivers)
+        self.assertEqual(ev["verdict"], "FAIL")
+        a_chk = next(c for c in ev["checks"] if c["metric"] == "assertions")
+        b_chk = next(c for c in ev["checks"] if c["metric"] == "branches")
+        self.assertFalse(a_chk["pass"])
+        self.assertFalse(a_chk["waived"])
+        self.assertIn("禁止豁免", a_chk.get("waiver_rejected", ""))
+        self.assertFalse(b_chk["pass"])
+        self.assertFalse(b_chk["waived"])
+        self.assertIn("非空 reason", b_chk.get("waiver_rejected", ""))
 
 
 class VerifAssetHeaderTests(unittest.TestCase):
