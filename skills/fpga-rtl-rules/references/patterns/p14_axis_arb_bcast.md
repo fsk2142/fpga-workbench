@@ -20,7 +20,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // ==================== P14-A：帧感知零气泡轮询 + 帧边界高优抢占仲裁 ====================
@@ -121,7 +121,7 @@ assign o_bc_tvalid = {N_OUT{i_bc_tvalid}} & (&i_bc_tready);
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入本片段并按 `V9` 拆分独立寄存器。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 `M02`/`M13`/`M15` 为 0，`M16` 仅作 info 复核。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入本片段并按 `V9` 拆分独立寄存器。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 `M02`/`M13`/`M15` 为 0，`M16` 仅作 info 复核。
 3. 仿真覆盖单拍包、背靠背帧、首拍停顿防漂移、帧尾零气泡抢占、`N_CH==1` 退化及 1-to-N 全排列部分反压。
 4. 高频级联工程在出口挂接 `P02` Skid Buffer 后重新核对 OOC 逻辑级数与吞吐。

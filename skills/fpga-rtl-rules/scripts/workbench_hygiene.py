@@ -263,7 +263,7 @@ def check_single_file_hygiene(root: Path, target: Path):
             findings.append({
                 "rule": "W01",
                 "line": 1,
-                "reason": f"禁止新建带日期的过程流水账文档 '{name}'，请更新现有标准文档或调用 fsk_wb.py doc。",
+                "reason": f"禁止新建带日期的过程流水账文档 '{name}'，请更新现有标准文档或调用 fpga_wb.py doc。",
             })
         elif parent_low == "spec" and kind == "module" and name not in MODULE_SPEC_FILES:
             findings.append({
@@ -305,7 +305,7 @@ def check_single_file_hygiene(root: Path, target: Path):
                 findings.append({
                     "rule": "W04",
                     "line": 1,
-                    "reason": f"文档 '{name}' 缺少标准标题 {missing}，请按统一模板补全或使用 fsk_wb.py doc。",
+                    "reason": f"文档 '{name}' 缺少标准标题 {missing}，请按统一模板补全或使用 fpga_wb.py doc。",
                 })
             if name == "spec.md":
                 if not has_diagram_block(text_joined):

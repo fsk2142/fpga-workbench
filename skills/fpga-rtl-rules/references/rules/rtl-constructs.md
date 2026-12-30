@@ -176,7 +176,7 @@ SystemVerilog 文件中可综合 `function` 必须显式声明为 `function auto
 
 ## V34 位宽强转禁止裸十进制字面量
 
-在 SystemVerilog 位宽强转中禁止书写 `CNT_W'(1)`、`IDX_W'(0)`、`8'(1)` 等裸十进制字面量（支持参数/标识符位宽与整数字面量位宽；按 IEEE 1800，裸十进制整数为 `bit signed`，强转后仍为有符号类型，与无符号 `logic` 运算会触发 `-Warith-op-mismatch` 与隐式符号混算）；无符号定宽常数须使用定基无符号字面量如 `CNT_W'(1'b1)`、`IDX_W'(1'b0)`、`8'('d5)`（支持显式 `fsk_wb.py tidy --rule V34 --apply` 安全自动改写未豁免位置）。若确需有符号常数请显式标注 `signed'(...)` 或用 `// WAIVE[V34]:` 说明。
+在 SystemVerilog 位宽强转中禁止书写 `CNT_W'(1)`、`IDX_W'(0)`、`8'(1)` 等裸十进制字面量（支持参数/标识符位宽与整数字面量位宽；按 IEEE 1800，裸十进制整数为 `bit signed`，强转后仍为有符号类型，与无符号 `logic` 运算会触发 `-Warith-op-mismatch` 与隐式符号混算）；无符号定宽常数须使用定基无符号字面量如 `CNT_W'(1'b1)`、`IDX_W'(1'b0)`、`8'('d5)`（支持显式 `fpga_wb.py tidy --rule V34 --apply` 安全自动改写未豁免位置）。若确需有符号常数请显式标注 `signed'(...)` 或用 `// WAIVE[V34]:` 说明。
 
 ## V35a 同模块禁止对同一复位信号混用同步与异步复位
 

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SKILL_ROOT = PLUGIN_ROOT / "skills/fpga-rtl-rules"
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
-CLI = SCRIPTS_DIR / "fsk_wb.py"
+CLI = SCRIPTS_DIR / "fpga_wb.py"
 VERIF_ASSETS = PLUGIN_ROOT / "skills/fpga-verif-flow/assets"
 
 if str(SCRIPTS_DIR) not in sys.path:
@@ -1054,8 +1054,8 @@ class VerifAssetHeaderTests(unittest.TestCase):
             + [p for p in (VERIF_ASSETS / "bfm").glob("*.svh")]
         )
         expected = {
-            "fsk_sva_axis.svh", "fsk_sva_axi4.svh", "fsk_sva_axil.svh", "fsk_sva_cdc.svh",
-            "fsk_bfm_axis.svh", "fsk_bfm_axi4.svh", "fsk_bfm_axil.svh",
+            "wb_sva_axis.svh", "wb_sva_axi4.svh", "wb_sva_axil.svh", "wb_sva_cdc.svh",
+            "wb_bfm_axis.svh", "wb_bfm_axi4.svh", "wb_bfm_axil.svh",
         }
         self.assertEqual({p.name for p in headers}, expected)
         try:
@@ -1098,12 +1098,12 @@ class VerifAssetHeaderTests(unittest.TestCase):
             self.assertEqual(errors, [])
 
     def test_axi4_assets_and_p08_p12_protocol_invariants(self):
-        sva_axi4 = (VERIF_ASSETS / "sva/fsk_sva_axi4.svh").read_text(encoding="utf-8")
+        sva_axi4 = (VERIF_ASSETS / "sva/wb_sva_axi4.svh").read_text(encoding="utf-8")
         self.assertIn("awburst_q", sva_axi4)
         self.assertIn("w_wrap_mask", sva_axi4)
         self.assertIn("i_rvalid && i_rready && i_rlast", sva_axi4)
 
-        bfm_axi4 = (VERIF_ASSETS / "bfm/fsk_bfm_axi4.svh").read_text(encoding="utf-8")
+        bfm_axi4 = (VERIF_ASSETS / "bfm/wb_bfm_axi4.svh").read_text(encoding="utf-8")
         self.assertIn("awid_q", bfm_axi4)
         self.assertIn("while ((completed < i_transactions) || (awid_q.size() > 0))", bfm_axi4)
 

@@ -1,6 +1,6 @@
 # 多模块子系统集成、公共包治理、动态功耗与 INIT/热复位边界手册
 
-按需阅读：拼装多模块子系统、升级 `*_pkg.sv` 公共包、审查动态功耗或上板发布前核对热复位边界时使用本手册。发布入口仍为 `fsk_wb.py status <subsystem> --check`、`fsk_wb.py doctor <subsystem> --strict` 与 `fsk_wb.py doc update-impl <board_prj> --release`。
+按需阅读：拼装多模块子系统、升级 `*_pkg.sv` 公共包、审查动态功耗或上板发布前核对热复位边界时使用本手册。发布入口仍为 `fpga_wb.py status <subsystem> --check`、`fpga_wb.py doctor <subsystem> --strict` 与 `fpga_wb.py doc update-impl <board_prj> --release`。
 
 ## 1. 多模块子系统集成与五项统一契约
 
@@ -60,4 +60,4 @@
 2. `*_pkg.sv` 已通过轻量综合包装，依赖拓扑无环，结构体变更已同步全部下游并跑通整机回归。
 3. 动态功耗优化五项措施已按需落实，功能回归、OOC 门禁与板级时序均无退化。
 4. 热复位边界逐项核对完成：控制/有效位显式复位、纯数据流水由 `valid` 门控、BRAM/URAM 无写循环复位并具备指针/位图/Scrub 清空策略。
-5. 执行 `fsk_wb.py doc update-impl <board_prj> --release`，确认 Release 审计通过：`DEBUG_CORES`、`MARK_DEBUG_NETS`、`VIO_ILA_CELLS` 全部为 `0`；随后执行 `fsk_wb.py status <subsystem> --check` 与 `fsk_wb.py doctor <subsystem> --strict` 全绿，文档证据与 RTL 哈希一致。
+5. 执行 `fpga_wb.py doc update-impl <board_prj> --release`，确认 Release 审计通过：`DEBUG_CORES`、`MARK_DEBUG_NETS`、`VIO_ILA_CELLS` 全部为 `0`；随后执行 `fpga_wb.py status <subsystem> --check` 与 `fpga_wb.py doctor <subsystem> --strict` 全绿，文档证据与 RTL 哈希一致。

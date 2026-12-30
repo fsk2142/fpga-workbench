@@ -1,6 +1,6 @@
 # 板级 Bring-up 与无污染在线调试 SOP
 
-> 适用：板级参考工程 `*_top_prj/` 首次上电、功能 Bring-up、根因定位与发布前调试资产拆除。配套门禁：`fsk_wb.py doc update-impl <board_prj> --release` 与 `fsk_wb.py doctor <subsystem> --strict`。
+> 适用：板级参考工程 `*_top_prj/` 首次上电、功能 Bring-up、根因定位与发布前调试资产拆除。配套门禁：`fpga_wb.py doc update-impl <board_prj> --release` 与 `fpga_wb.py doctor <subsystem> --strict`。
 
 ## 1. 阶段 1：上电静态与时钟复位核查
 
@@ -66,11 +66,11 @@ connect_debug_port u_ila_0/probe0 [get_nets {u_core/u_fsm/state_q}]
 
 1. 移除 RTL 中的 `mark_debug` 属性与独立调试 Tcl 脚本；若曾临时加入 VIO IP，一并移除 `rtl/board/` 内的 `` `ifdef SYNTHESIS `` 调试块。
 2. 重跑板级实现与比特流生成：`pwsh -NoProfile -File prj/run_vivado.ps1 -Step bit`（在板级工程根目录执行）。
-3. 执行 `fsk_wb.py doc update-impl <board_prj> --release`，核验 `doc/reports/debug_audit_impl.rpt` 中 `DEBUG_CORES=0`、`MARK_DEBUG_NETS=0`、`VIO_ILA_CELLS=0`。
+3. 执行 `fpga_wb.py doc update-impl <board_prj> --release`，核验 `doc/reports/debug_audit_impl.rpt` 中 `DEBUG_CORES=0`、`MARK_DEBUG_NETS=0`、`VIO_ILA_CELLS=0`。
 4. 更新文档并签核：
    - 实板测试证据（测试项、结论、关键实测指标、日期、对应比特流）写入 `doc/board_bringup.md` 第 2 节实板基线表；
    - 踩坑与防复发措施写入 `doc/pitfalls.md`，修订历史写入 `README.md` 第 3 节；
-   - 运行 `fsk_wb.py doctor <subsystem> --strict` 与 `fsk_wb.py status <subsystem> --check`，确认无卫生违规且证据最新。
+   - 运行 `fpga_wb.py doctor <subsystem> --strict` 与 `fpga_wb.py status <subsystem> --check`，确认无卫生违规且证据最新。
 
 | 拆除核对项 | 通过判据 |
 | --- | --- |

@@ -12,7 +12,7 @@ from unittest import mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PLUGIN_ROOT / "skills/fpga-rtl-rules/scripts"
-CLI = SCRIPTS_DIR / "fsk_wb.py"
+CLI = SCRIPTS_DIR / "fpga_wb.py"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import workbench_doc  # noqa: E402
@@ -284,8 +284,8 @@ class WorkbenchHardeningTests(unittest.TestCase):
                 "- **总结论**：PASS ｜ **更新日期**：2026-12-09 ｜ `rtl_sha256: 000000000000`\n\n"
                 "| 检查项 | 结论 | 关键指标 | 工具 | 证据 |\n"
                 "| --- | --- | --- | --- | --- |\n"
-                "| RTL 格式 (`core`) | PASS | 严重 0 / 待确认 0（1 文件） | fsk_wb | [rtl/](../rtl/) |\n"
-                "| RTL 习惯 (`habits`) | PASS | 严重 0 / 待确认 0（1 文件） | fsk_wb | [rtl/](../rtl/) |\n\n"
+                "| RTL 格式 (`core`) | PASS | 严重 0 / 待确认 0（1 文件） | fpga_wb | [rtl/](../rtl/) |\n"
+                "| RTL 习惯 (`habits`) | PASS | 严重 0 / 待确认 0（1 文件） | fpga_wb | [rtl/](../rtl/) |\n\n"
                 "## 4. 备注\n\n- 待确认 3 项服务端口响应时间\n"
             )
             (m2 / "spec/lint.md").write_text(clean_lint, encoding="utf-8")

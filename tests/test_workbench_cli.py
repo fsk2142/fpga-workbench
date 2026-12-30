@@ -9,7 +9,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "scripts/fsk_wb.py"
+CLI = ROOT / "scripts/fpga_wb.py"
+LEGACY_CLI = ROOT / "scripts/fsk_wb.py"
 RTL_SKILL = ROOT / "skills/fpga-rtl-rules"
 
 
@@ -126,7 +127,7 @@ class WorkbenchCliTest(unittest.TestCase):
     def test_cli_standalone_skill_resolves_its_own_tools(self):
         copied = self.project / ".agents/skills/fpga-rtl-rules"
         shutil.copytree(RTL_SKILL, copied)
-        cli = copied / "scripts/fsk_wb.py"
+        cli = copied / "scripts/fpga_wb.py"
         for command in ("check", "tidy"):
             result = self.run_cli(command, "--help", script=cli)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -152,6 +153,15 @@ class WorkbenchCliTest(unittest.TestCase):
         self.assertEqual(len(lines[1].split("\t")), 9, lines[1])
         self.assertIn("habits", lines[1])
         self.assertEqual(len(lines[2].split("\t")), 9, lines[2])
+
+
+    def test_legacy_fsk_wb_shim_matches_primary_cli_version(self):
+        primary = self.run_cli("--version", script=CLI)
+        legacy = self.run_cli("--version", script=LEGACY_CLI)
+        self.assertEqual(primary.returncode, 0, primary.stderr)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertEqual(primary.stdout, legacy.stdout)
+        self.assertIn("fpga_wb 0.3.0", primary.stdout)
 
 
 if __name__ == "__main__":

@@ -28,12 +28,16 @@ DEFAULT_VIVADO_CANDIDATES = (
     Path(r"C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat"),
     Path(r"C:\Xilinx\Vivado\2025.2\bin\vivado.bat"),
 )
-SKIP_EST_ENV = "FSK_WB_SKIP_EST"
+SKIP_EST_ENV = "FPGA_WB_SKIP_EST"
+LEGACY_SKIP_EST_ENV = "FSK_WB_SKIP_EST"
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 def skip_est_from_env() -> bool:
-    return os.environ.get(SKIP_EST_ENV, "").strip().lower() in _TRUTHY_VALUES
+    raw = os.environ.get(SKIP_EST_ENV)
+    if raw is None:
+        raw = os.environ.get(LEGACY_SKIP_EST_ENV, "")
+    return raw.strip().lower() in _TRUTHY_VALUES
 
 
 def est_disabled(args) -> bool:
@@ -53,12 +57,12 @@ def _print_est_verdict(verdict: dict, *, cached: bool) -> None:
             print(f"  - {reason}")
         print(
             "  逃生提示: --allow-high-risk 仅放行 Yosys HIGH 风险（不可放行 Verilator 6 项硬阻断）；"
-            "--skip-est 或 FSK_WB_SKIP_EST=1 可显式跳过前置快筛。"
+            "--skip-est 或 FPGA_WB_SKIP_EST=1 可显式跳过前置快筛。"
         )
     elif action == "warn":
         for reason in reasons:
             print(f"[EST-TIMING][WARN] {reason}")
-        print("[EST-TIMING] 告警已放行；可用 --skip-est 或 FSK_WB_SKIP_EST=1 跳过前置快筛。")
+        print("[EST-TIMING] 告警已放行；可用 --skip-est 或 FPGA_WB_SKIP_EST=1 跳过前置快筛。")
 
 
 def run_est_pregate(

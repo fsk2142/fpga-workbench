@@ -1,9 +1,9 @@
 // ============================================================================
-// fsk_bfm_axis.svh - AXI-Stream 主端 BFM（inline include，兼容 QuestaSim 2024.1）
+// wb_bfm_axis.svh - AXI-Stream 主端 BFM（inline include，兼容 QuestaSim 2024.1）
 // 提供：4 档反压、背靠背突发、单拍传输、传输中复位 等场景任务。
-// 用法：`include "fsk_bfm_axis.svh" 后例化并调用对应 task。
+// 用法：`include "wb_bfm_axis.svh" 后例化并调用对应 task。
 // ============================================================================
-module fsk_bfm_axis #(
+module wb_bfm_axis #(
     parameter int DATA_W = 8
 ) (
     input  logic              i_clk,

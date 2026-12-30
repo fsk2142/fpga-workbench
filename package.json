@@ -1,14 +1,14 @@
 {
-  "name": "fsk-fpga-workbench",
+  "name": "fpga-workbench",
   "version": "0.3.0",
   "private": true,
-  "description": "面向 FSK FPGA 子系统的 RTL 规则、模块骨架、QuestaSim 验证、Vivado 综合和交接工具。",
-  "author": "FSK",
+  "description": "面向 FPGA 子系统的 RTL 规则、模块骨架、QuestaSim 验证、Vivado 综合和交接工具。",
+  "author": "FPGAWorkbench",
   "license": "MIT",
   "keywords": ["dsh-plugin", "fpga"],
   "repository": {
     "type": "git",
-    "url": "https://github.com/fsk2142/fsk-fpga-workbench.git"
+    "url": "https://github.com/fsk2142/fpga-workbench.git"
   },
   "icon": "assets/logo.png",
   "engines": {
@@ -24,6 +24,7 @@
     "cordis.patch.yml",
     "assets/logo.png",
     "locale",
+    "scripts/fpga_wb.py",
     "scripts/fsk_wb.py",
     "skills",
     "rules",

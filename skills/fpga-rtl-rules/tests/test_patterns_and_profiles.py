@@ -105,7 +105,7 @@ class PatternAndProfileTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 for heading in ("## 1.", "## 2.", "## 3.", "## 4."):
                     self.assertIn(heading, text, f"{path.name} 缺少章节 {heading}")
-                self.assertIn("fsk_wb.py new", text, f"{path.name} 未提示先执行 fsk_wb.py new")
+                self.assertIn("fpga_wb.py new", text, f"{path.name} 未提示先执行 fpga_wb.py new")
                 positive = text.split("## 3.", 1)[0]
                 blocks = CODE_FENCE_TAGGED_RE.findall(positive)
                 self.assertTrue(blocks, f"{path.name} 缺少正面代码块")
@@ -145,37 +145,37 @@ class PatternAndProfileTests(unittest.TestCase):
                         )
                     self.assertTrue(has_cn_comment, f"{path.name} 正面代码块缺少中文注释")
 
-    def test_pattern_cards_fsk_wb_new_commands_are_complete(self):
+    def test_pattern_cards_fpga_wb_new_commands_are_complete(self):
         for path in sorted(PATTERNS_DIR.glob("*.md")):
             text = path.read_text(encoding="utf-8")
-            commands = re.findall(r"fsk_wb\.py new\b[^\n`]*", text)
-            self.assertTrue(commands, f"{path.name} 缺少 fsk_wb.py new 命令")
+            commands = re.findall(r"fpga_wb\.py new\b[^\n`]*", text)
+            self.assertTrue(commands, f"{path.name} 缺少 fpga_wb.py new 命令")
             for command in commands:
                 with self.subTest(pattern=path.name, command=command):
                     self.assertRegex(
                         command,
                         r"--kind\s+module\b",
-                        f"{path.name} 的 fsk_wb.py new 缺少 --kind module: {command}",
+                        f"{path.name} 的 fpga_wb.py new 缺少 --kind module: {command}",
                     )
                     self.assertRegex(
                         command,
                         r"--subsystem\s+\S+",
-                        f"{path.name} 的 fsk_wb.py new 缺少 --subsystem: {command}",
+                        f"{path.name} 的 fpga_wb.py new 缺少 --subsystem: {command}",
                     )
                     self.assertRegex(
                         command,
                         r"--name\s+\S+",
-                        f"{path.name} 的 fsk_wb.py new 缺少 --name: {command}",
+                        f"{path.name} 的 fpga_wb.py new 缺少 --name: {command}",
                     )
                     self.assertRegex(
                         command,
                         r"--clock\s+\S+",
-                        f"{path.name} 的 fsk_wb.py new 缺少 --clock: {command}",
+                        f"{path.name} 的 fpga_wb.py new 缺少 --clock: {command}",
                     )
                     self.assertRegex(
                         command,
                         r"--template\s+(?:register|fsm|axis)\b",
-                        f"{path.name} 的 fsk_wb.py new 缺少合法 --template: {command}",
+                        f"{path.name} 的 fpga_wb.py new 缺少合法 --template: {command}",
                     )
                     self.assertNotRegex(
                         command,

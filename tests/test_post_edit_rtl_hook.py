@@ -26,7 +26,7 @@ class PostEditHookTest(unittest.TestCase):
         self.artifacts.mkdir(parents=True)
         self.transcript = self.artifacts / ".system_generated/logs/transcript.jsonl"
         self.config = json.loads((PLUGIN / "hooks.json").read_text(encoding="utf-8"))
-        self.group = self.config["fsk-rtl-post-edit"]
+        self.group = self.config["fpga-rtl-post-edit"]
         self.handler = self.group["PostToolUse"][0]
 
     def write(self, relative_path, contents=SERIOUS):
@@ -243,7 +243,7 @@ class PostEditHookTest(unittest.TestCase):
 
     def test_spool_link_cannot_write_into_workspace(self):
         source = self.write("mod/rtl/bad.sv")
-        linked = self.artifacts / ".fsk-fpga-workbench-rtl"
+        linked = self.artifacts / ".fpga-workbench-rtl"
         self.link_directory(linked, self.workspace)
         before = list(self.workspace.rglob("*"))
         output, stderr = self.run_hook(self.event(source))

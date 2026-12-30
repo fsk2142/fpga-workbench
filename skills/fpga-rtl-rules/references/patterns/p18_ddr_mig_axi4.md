@@ -19,7 +19,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // ==================== P18-A：MIG init_calib_complete 门控（跨域 2FF ASYNC_REG 后寄存） ====================
@@ -146,7 +146,7 @@ assign m_axi_wstrb   = i_wstrb_aligned;
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 0 `serious` 且无 `M17b`/`M19b`/`M29a`/`M29b`。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 0 `serious` 且无 `M17b`/`M19b`/`M29a`/`M29b`。
 3. 仿真覆盖校准未完成封锁、跨域同步、非对齐起始地址、窄突发末拍收尾、在途满额反压与跨 ID 乱序回包。
-4. OOC 与板级实现后执行 `fsk_wb.py doc update-impl <board_prj>`，核对 DDR 时序与校准完成门控路径。
+4. OOC 与板级实现后执行 `fpga_wb.py doc update-impl <board_prj>`，核对 DDR 时序与校准完成门控路径。

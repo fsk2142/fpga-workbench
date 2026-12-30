@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""只读检查已确认自有 FSK RTL 的 R01/R02/R61/V16a/V16b；不解析 HDL。"""
+"""只读检查已确认自有 FPGAWorkbench RTL 的 R01/R02/R61/V16a/V16b；不解析 HDL。"""
 
 import argparse
 import fnmatch

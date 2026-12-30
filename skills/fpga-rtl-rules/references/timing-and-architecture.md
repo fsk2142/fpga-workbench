@@ -108,7 +108,7 @@
 
 ## 5. Vivado OOC 左移审计与防震荡自修复纪律
 
-1. 运行 `synth/run_synth.ps1` 后，模板自动以独立 `catch` 产出 `rda_logic_levels.json`、`rda_complexity.rpt`、`high_fanout.rpt`、`control_sets.rpt`、`methodology.rpt`、`drc.rpt` 与 `check_timing.rpt`；执行 `fsk_wb.py doc update-synth <module>` 会自动扫描这些报告以及 `run_synth.log` 中的隐性硬核退化（`[Synth 8-6057]` URAM 无流水、`[Synth 8-7052]` BRAM 缺输出寄存器、DSP `MREG=0`/`PREG=0`——可绕过 `SYNTH-6/11/12/13` 在 Slack `> 1 ns` 时静默隐藏的盲区）。
+1. 运行 `synth/run_synth.ps1` 后，模板自动以独立 `catch` 产出 `rda_logic_levels.json`、`rda_complexity.rpt`、`high_fanout.rpt`、`control_sets.rpt`、`methodology.rpt`、`drc.rpt` 与 `check_timing.rpt`；执行 `fpga_wb.py doc update-synth <module>` 会自动扫描这些报告以及 `run_synth.log` 中的隐性硬核退化（`[Synth 8-6057]` URAM 无流水、`[Synth 8-7052]` BRAM 缺输出寄存器、DSP `MREG=0`/`PREG=0`——可绕过 `SYNTH-6/11/12/13` 在 Slack `> 1 ns` 时静默隐藏的盲区）。
 2. **修复优先级（防震荡）**：
    - 第一优先：**零延迟等价重构**（并行化、二叉归约树、括号平衡、收窄 `32-bit int` 索引、高扇出控制位复制）——不改变外部接口节拍契约；
    - 第二优先：**需增减流水拍数时先改规格卡与旁路对齐**，同步更新验证预期，禁止私自改总延迟导致仿真震荡；

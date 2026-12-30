@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_DIR = ROOT / "tools/format_tidy/fpga_rtl_format_check"
 CLEANUP_DIR = ROOT / "tools/format_tidy/fpga_rtl_format_cleanup"
-CLI = ROOT / "scripts/fsk_wb.py"
+CLI = ROOT / "scripts/fpga_wb.py"
 
 for p in (CHECK_DIR, CLEANUP_DIR):
     if str(p) not in sys.path:
@@ -1831,7 +1831,7 @@ class GateRuleCoverageTests(unittest.TestCase):
         self.assertNotIn("V34", workbench_gate.AUTO_TIDY_RULES)
         self.assertIn("R60", workbench_gate.AUTO_TIDY_RULES)
 
-        cli = ROOT / "scripts/fsk_wb.py"
+        cli = ROOT / "scripts/fpga_wb.py"
         tmpl = (ROOT / "assets/templates/rtl_register_template.sv").read_text(encoding="utf-8")
         with TemporaryDirectory() as tmp:
             p = Path(tmp) / "rtl_register_template.sv"

@@ -29,8 +29,8 @@ if {[catch {
     }
     catch { auto_detect_xpm }
     read_xdc [file join $synth_dir "$top.xdc"]
-    # Optional lint-only fast path (set FSK_SYNTH_LINT_ONLY=1): check syntax/elaboration and exit before OOC synth.
-    if {[info exists ::env(FSK_SYNTH_LINT_ONLY)] && $::env(FSK_SYNTH_LINT_ONLY) eq "1"} {
+    # Optional lint-only fast path (set FPGA_WB_SYNTH_LINT_ONLY=1): check syntax/elaboration and exit before OOC synth.
+    if {([info exists ::env(FPGA_WB_SYNTH_LINT_ONLY)] && $::env(FPGA_WB_SYNTH_LINT_ONLY) eq "1") || ([info exists ::env(FSK_SYNTH_LINT_ONLY)] && $::env(FSK_SYNTH_LINT_ONLY) eq "1")} {
         if {[catch {
             synth_design -lint -part $part -top $top
         } message]} {
@@ -113,8 +113,8 @@ if {[catch {
     catch { report_methodology -file [file join $report_dir methodology.rpt] }
     catch { report_drc -ruledecks {default} -file [file join $report_dir drc.rpt] }
     catch { check_timing -verbose -file [file join $report_dir check_timing.rpt] }
-    # Optional post-synth opt + QoR reports (set FSK_SYNTH_WITH_OPT=1).
-    if {[info exists ::env(FSK_SYNTH_WITH_OPT)] && $::env(FSK_SYNTH_WITH_OPT) eq "1"} {
+    # Optional post-synth opt + QoR reports (set FPGA_WB_SYNTH_WITH_OPT=1).
+    if {([info exists ::env(FPGA_WB_SYNTH_WITH_OPT)] && $::env(FPGA_WB_SYNTH_WITH_OPT) eq "1") || ([info exists ::env(FSK_SYNTH_WITH_OPT)] && $::env(FSK_SYNTH_WITH_OPT) eq "1")} {
         catch { opt_design }
         catch { report_qor_assessment -file [file join $report_dir qor_assessment.rpt] }
         catch { report_qor_suggestions -file [file join $report_dir qor_suggestions.rpt] }

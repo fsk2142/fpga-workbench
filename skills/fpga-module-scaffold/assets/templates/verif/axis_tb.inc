@@ -28,7 +28,7 @@
 
     typedef enum { RESET, ACCEPT, STALLED, REPLACE, DRAIN, EMPTY, RESET_OCCUPIED } scenario_t;
 
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
     covergroup axis_coverage with function sample(scenario_t scenario);
         option.per_instance = 1;
         case_cp: coverpoint scenario {
@@ -53,7 +53,7 @@
         if (valid && {m_axis_tdata, m_axis_tlast} !== {data, last})
             $fatal(1, "AXIS case %s: expected data=%h last=%b, got data=%h last=%b",
                    scenario.name(), data, last, m_axis_tdata, m_axis_tlast);
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         if (scenario != RESET_OCCUPIED)
             coverage_data.sample(scenario);
 `endif
@@ -74,7 +74,7 @@
         #1fs;
         if ({s_axis_tready, m_axis_tvalid} !== 2'b00)
             $fatal(1, "AXIS reset must block input and clear valid");
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         coverage_data.sample(RESET);
 `endif
         drive(1, 1, 8'h12, 1, 0);
@@ -98,7 +98,7 @@
             $fatal(1, "AXIS reset must discard a pending output");
         drive(1, 0, '0, 0, 1);
         check_edge(1, 0, '0, 0, EMPTY);
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         coverage_data.sample(RESET_OCCUPIED);
         if (coverage_data.get_inst_coverage() != 100.0)
             $fatal(1, "AXIS smoke bins incomplete");

@@ -81,6 +81,6 @@ end
 
 1. 在 `spec/spec.md` 第 6 节登记时钟树、各域复位策略、XPM 宏清单与跨域约束方案。
 2. OOC 综合前确认 `run_synth.tcl` 含 `catch { auto_detect_xpm }` 且位于 `synth_design` 之前。
-3. 运行 `fsk_wb.py doctor <root> --json`，确认无 D4 XPM-XDC `TIMING-24` 相关告警。
-4. 运行 `fsk_wb.py doc update-synth <module>`，确认 `methodology.rpt` 与 `run_synth.log` 无 `TIMING-24`/`[Synth 8-439]` 阻断项。
+3. 运行 `fpga_wb.py doctor <root> --json`，确认无 D4 XPM-XDC `TIMING-24` 相关告警。
+4. 运行 `fpga_wb.py doc update-synth <module>`，确认 `methodology.rpt` 与 `run_synth.log` 无 `TIMING-24`/`[Synth 8-439]` 阻断项。
 5. 多时钟模块执行 `synth/report_cdc.tcl`，确认 `report_cdc` 日志中 XPM XDC files applied 且无未约束跨域路径。

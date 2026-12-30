@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""用途：不开 Vivado 的秒级预综合快速分析（fsk_wb.py est-timing）。
+"""用途：不开 Vivado 的秒级预综合快速分析（fpga_wb.py est-timing）。
 
 面向叶子与中等规模 RTL 模块的仿真前架构快筛（典型耗时 3–12 秒）：
 1. Verilator --lint-only（~0.05–1.5s，仿真视角不自动注入 SYNTHESIS 宏）：
@@ -12,7 +12,7 @@
    - 大型组装顶层默认 30s 超时优雅标记为 TOO_LARGE（不报错），提示拆子模块跑、用 --fast-coarse 或直接走 Vivado OOC。
 
 注意：本工具不含 Vivado 真实布线延迟与 XDC 时序例外，仅作仿真前快速摸底；
-最终时序签核仍以 Vivado OOC/实现报告（fsk_wb.py run synth）为准。
+最终时序签核仍以 Vivado OOC/实现报告（fpga_wb.py run synth）为准。
 """
 
 from __future__ import annotations
@@ -212,7 +212,7 @@ def discover_tools(oss_cad_dir: Path | None = None) -> dict:
     candidates: list[Path] = []
     if oss_cad_dir is not None:
         candidates.append(oss_cad_dir)
-    for env_key in ("FSK_WB_OSS_CAD_DIR", "YOSYSHQ_ROOT"):
+    for env_key in ("FPGA_WB_OSS_CAD_DIR", "FSK_WB_OSS_CAD_DIR", "YOSYSHQ_ROOT"):
         raw = os.environ.get(env_key, "").strip()
         if raw:
             candidates.append(Path(raw))
@@ -769,9 +769,9 @@ def run_yosys_est(
         )
     except subprocess.TimeoutExpired:
         hint = (
-            "建议对叶子子模块分别运行 est-timing，或直接走 Vivado OOC（fsk_wb.py run synth）"
+            "建议对叶子子模块分别运行 est-timing，或直接走 Vivado OOC（fpga_wb.py run synth）"
             if fast_coarse
-            else "建议对叶子子模块分别运行 est-timing、加 --fast-coarse 做粗网表估算，或直接走 Vivado OOC（fsk_wb.py run synth）"
+            else "建议对叶子子模块分别运行 est-timing、加 --fast-coarse 做粗网表估算，或直接走 Vivado OOC（fpga_wb.py run synth）"
         )
         return {
             "status": "too_large",
@@ -954,7 +954,7 @@ def estimate_target(
         "any_hard_error": any_hard_error,
         "any_unavailable": any_unavailable,
         "any_high_risk": any_high_risk,
-        "disclaimer": "预综合拓扑估算（不含 Vivado 真实布线与 XDC 例外），仅作仿真前快速摸底；最终时序签核仍以 fsk_wb.py run synth 为准。",
+        "disclaimer": "预综合拓扑估算（不含 Vivado 真实布线与 XDC 例外），仅作仿真前快速摸底；最终时序签核仍以 fpga_wb.py run synth 为准。",
         "results": results,
     }
 
@@ -1539,7 +1539,7 @@ def main(argv=None) -> int:
         sys.stderr.reconfigure(encoding="utf-8")
 
     parser = argparse.ArgumentParser(
-        prog="fsk_wb.py est-timing",
+        prog="fpga_wb.py est-timing",
         description="不开 Vivado 的秒级预综合快速分析（Verilator --lint-only + Yosys read_slang + synth_xilinx + 单周期 ltp）",
     )
     parser.add_argument("target", type=Path, nargs="?", default=Path.cwd(), help="模块目录、子系统目录或单个 RTL 文件")

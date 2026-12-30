@@ -18,7 +18,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // 全流水预加乘加骨架：DSP 内部流水寄存器统一无复位以利硬核吸收
@@ -105,8 +105,8 @@ end
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并按 `V9` 隔离带复位控制位与无复位 DSP 数据流水。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
-3. OOC 综合后执行 `fsk_wb.py doc update-synth`，检查 `run_synth.log` 中 DSP 映射表 `MREG=1` 且 `PREG=1`。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并按 `V9` 隔离带复位控制位与无复位 DSP 数据流水。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+3. OOC 综合后执行 `fpga_wb.py doc update-synth`，检查 `run_synth.log` 中 DSP 映射表 `MREG=1` 且 `PREG=1`。
 4. 核对 `utilization.rpt` 中 DSP 数量与设计预算一致，检查 `timing_summary.rpt` 中乘加路径逻辑级数。
 5. 若为 7S/UltraScale+，确认无异步复位乘积寄存器；若为 Versal，确认全链统一复位策略。

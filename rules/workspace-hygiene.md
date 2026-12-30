@@ -36,14 +36,14 @@ globs: "**/*"
 
 ## AI 操作硬约束
 
-- 新建目录必须调用 `fsk_wb.py new --kind <module|subsystem|board>`，补齐存量骨架调用 `fsk_wb.py init-skeleton <root>`，禁止手搓非标结构。
-- 更新验证、综合、总控快照、变更和踩坑文档必须调用 `fsk_wb.py doc <subcommand>`，禁止自由发挥新建 `.md`。
-- **标准四级开发验证闭环（按序执行，禁止跳级）**：**① `fsk_wb.py gate --fix <target>` → ② `fsk_wb.py est-timing <mod>`（或由 `fsk_wb.py run sim/synth <mod>` 自动执行；单独运行 `est-timing` 与 `run sim/synth` 共用 `build/<mod>/est_timing_cache.json` 内容哈希缓存）→ ③ `fsk_wb.py run sim <mod>`（QuestaSim 功能/覆盖仿真）→ ④ `fsk_wb.py run synth <mod>`（Vivado OOC 综合）**。严禁跳过 `gate --fix` 与 `est-timing` 快筛直接进入 Vivado 综合。
-- 仿真与综合统一优先通过 `fsk_wb.py run sim <mod>` / `fsk_wb.py run synth <mod>`（板级用 `fsk_wb.py run board <prj> --step <create|bit|synth>`）执行，产物统一隔离在 `<subsystem>/build/<mod>/`；模块内 `run_all.ps1` / `run_synth.ps1` / `run_vivado.ps1` 仅作为底层脚本，禁止绕过 `run` 散跑造成目录污染。
-- 前置 `est-timing` 门禁在检测到本机 OSS CAD Suite 时必跑：默认拦截 Verilator 6 项硬阻断与 Yosys `HIGH` 风险；单独运行 `fsk_wb.py est-timing <mod>` 命中 6 项硬阻断 / `%Error` / `unresolved` 返回退出码 1，工具缺失返回 2，仅 `HIGH` 风险默认返回 0（传 `--fail-on-high-risk` 返回 1）；标准模块目标自动复用 `build/<mod>/est_timing_cache.json` 内容哈希缓存（`--no-cache` 强制跳过）。`--allow-high-risk`（仅放行 Yosys `HIGH` 风险，绝不放行 Verilator 6 项硬阻断）与 `--skip-est`（或 `FSK_WB_SKIP_EST=1`，仅临时排障）仅属于 `fsk_wb.py run sim` / `run synth`；未安装 OSS CAD Suite 时自动跳过。
-- 交付前必须运行 `fsk_wb.py doctor <root> --strict` 并通过（退出码 0）。
+- 新建目录必须调用 `fpga_wb.py new --kind <module|subsystem|board>`，补齐存量骨架调用 `fpga_wb.py init-skeleton <root>`，禁止手搓非标结构。
+- 更新验证、综合、总控快照、变更和踩坑文档必须调用 `fpga_wb.py doc <subcommand>`，禁止自由发挥新建 `.md`。
+- **标准四级开发验证闭环（按序执行，禁止跳级）**：**① `fpga_wb.py gate --fix <target>` → ② `fpga_wb.py est-timing <mod>`（或由 `fpga_wb.py run sim/synth <mod>` 自动执行；单独运行 `est-timing` 与 `run sim/synth` 共用 `build/<mod>/est_timing_cache.json` 内容哈希缓存）→ ③ `fpga_wb.py run sim <mod>`（QuestaSim 功能/覆盖仿真）→ ④ `fpga_wb.py run synth <mod>`（Vivado OOC 综合）**。严禁跳过 `gate --fix` 与 `est-timing` 快筛直接进入 Vivado 综合。
+- 仿真与综合统一优先通过 `fpga_wb.py run sim <mod>` / `fpga_wb.py run synth <mod>`（板级用 `fpga_wb.py run board <prj> --step <create|bit|synth>`）执行，产物统一隔离在 `<subsystem>/build/<mod>/`；模块内 `run_all.ps1` / `run_synth.ps1` / `run_vivado.ps1` 仅作为底层脚本，禁止绕过 `run` 散跑造成目录污染。
+- 前置 `est-timing` 门禁在检测到本机 OSS CAD Suite 时必跑：默认拦截 Verilator 6 项硬阻断与 Yosys `HIGH` 风险；单独运行 `fpga_wb.py est-timing <mod>` 命中 6 项硬阻断 / `%Error` / `unresolved` 返回退出码 1，工具缺失返回 2，仅 `HIGH` 风险默认返回 0（传 `--fail-on-high-risk` 返回 1）；标准模块目标自动复用 `build/<mod>/est_timing_cache.json` 内容哈希缓存（`--no-cache` 强制跳过）。`--allow-high-risk`（仅放行 Yosys `HIGH` 风险，绝不放行 Verilator 6 项硬阻断）与 `--skip-est`（或 `FPGA_WB_SKIP_EST=1`，仅临时排障）仅属于 `fpga_wb.py run sim` / `run synth`；未安装 OSS CAD Suite 时自动跳过。
+- 交付前必须运行 `fpga_wb.py doctor <root> --strict` 并通过（退出码 0）。
 
 ## 与 AMD Ross / Vivado MCP 协同护栏
 
-- **主权声明**：凡工程存在 `.fpga-workbench.json`，源码风格、目录骨架与证据归档以 `fsk-fpga-workbench` 为唯一真源；任何经 AMD Ross / Vivado MCP / ChipScope MCP 建议修改的 RTL/XDC，落盘后必须回流通过 `fsk_wb.py gate --fix` 与 `fsk_wb.py doctor --strict`。
+- **主权声明**：凡工程存在 `.fpga-workbench.json`，源码风格、目录骨架与证据归档以 `fpga-workbench` 为唯一真源；任何经 AMD Ross / Vivado MCP / ChipScope MCP 建议修改的 RTL/XDC，落盘后必须回流通过 `fpga_wb.py gate --fix` 与 `fpga_wb.py doctor --strict`。
 - **Vivado MCP 防目录污染**：通过 Vivado MCP 执行 Tcl、配置 IP 或打开工程/DCP 时，必须先将 Vivado 工作目录切换至 `<subsys>/build/<mod>/...`（或外部临时构建目录），严禁在模块源码目录或仓库根目录直接触发 Vivado MCP，避免残留 `.Xil/`、`vivado.log`、`vivado.jou` 触发 `doctor` D1 违例。

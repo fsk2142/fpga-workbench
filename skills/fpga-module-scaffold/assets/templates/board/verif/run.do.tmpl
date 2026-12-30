@@ -4,7 +4,7 @@ if {[catch {
     if {![info exists 1]} {
         error "usage: do run.do <compile|run|coverage>"
     }
-    set verif [expr {[info exists ::env(FSK_FPGA_VERIF_DIR)] ? [file normalize $::env(FSK_FPGA_VERIF_DIR)] : [file normalize [pwd]]}]
+    set verif [expr {[info exists ::env(FPGA_WB_VERIF_DIR)] ? [file normalize $::env(FPGA_WB_VERIF_DIR)] : [file normalize [pwd]]}]
     set prj_root [file normalize [file join $verif ..]]
     source [file join $prj_root prj rtl_sources.tcl]
     # 本模板有意不编译 PRJ_BOARD_RTL（仅编译纯 RTL 核心 LIB_RTL + PRJ_CORE_RTL）；若板级顶层已通过 mark_debug / `ifdef SYNTHESIS 隔离 IP 且需纳入仿真，请手动将 $PRJ_BOARD_RTL 加入下方 sources。

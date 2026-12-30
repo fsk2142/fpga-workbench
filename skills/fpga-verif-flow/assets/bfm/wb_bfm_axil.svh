@@ -1,8 +1,8 @@
 // ============================================================================
-// fsk_bfm_axil.svh - AXI-Lite 主端 BFM（inline include，兼容 QuestaSim 2024.1）
+// wb_bfm_axil.svh - AXI-Lite 主端 BFM（inline include，兼容 QuestaSim 2024.1）
 // 覆盖：AW 先于 W、W 先于 AW、同拍 AW+W、随机 BREADY/RREADY 延迟。
 // ============================================================================
-module fsk_bfm_axil (
+module wb_bfm_axil (
     input  logic        i_clk,
     input  logic        i_rst_n,
     // 写地址通道

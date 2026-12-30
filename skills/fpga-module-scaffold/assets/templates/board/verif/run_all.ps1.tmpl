@@ -16,12 +16,12 @@ if ($tbFiles.Count -eq 0) {
     throw "未找到板级 testbench (verif/tb_*.sv)，无法运行板级仿真。"
 }
 
-$env:FSK_FPGA_VERIF_DIR = $PSScriptRoot
+$env:FPGA_WB_VERIF_DIR = $PSScriptRoot
 Push-Location $buildDir
 try {
     $steps = if ($Step -eq 'all') { @('compile', 'run') } else { @($Step) }
     foreach ($s in $steps) {
-        $doCmd = "do [file join `$::env(FSK_FPGA_VERIF_DIR) run.do] $s"
+        $doCmd = "do [file join `$::env(FPGA_WB_VERIF_DIR) run.do] $s"
         & $simulator -c -l "${s}.log" -do $doCmd
         $code = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
         if ($code -ne 0) {

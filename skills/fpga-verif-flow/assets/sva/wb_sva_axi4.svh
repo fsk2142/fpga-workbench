@@ -1,9 +1,9 @@
 // ============================================================================
-// fsk_sva_axi4.svh - AXI4 协议关键约束（inline include，兼容 QuestaSim 2024.1）
+// wb_sva_axi4.svh - AXI4 协议关键约束（inline include，兼容 QuestaSim 2024.1）
 // 覆盖：16 位无溢出 4KB 边界检查、WRAP 长度/对齐、WLAST 拍数、WSTRB 对齐、
 // 以及无幽灵 BID/RID 响应（契约：支持 AW 先于或同拍于 W 握手）。每条断言均配非空洞 cover property。
 // ============================================================================
-module fsk_sva_axi4 #(
+module wb_sva_axi4 #(
     parameter int ADDR_W = 32,
     parameter int DATA_W = 64
 ) (
@@ -167,7 +167,7 @@ module fsk_sva_axi4 #(
         (i_awvalid && i_awready && (i_awburst == 2'b01)) |-> (w_arb_end_addr <= 17'd4096);
     endproperty
     a_axi4_aw_no_4kb_cross: assert property (p_axi4_aw_no_4kb_cross)
-        else $error("[fsk_sva_axi4] AW INCR 突发跨越 4KB 边界");
+        else $error("[wb_sva_axi4] AW INCR 突发跨越 4KB 边界");
     c_axi4_aw_no_4kb_cross: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_awvalid && i_awready && (i_awburst == 2'b01)) && (w_arb_end_addr <= 17'd4096)
@@ -178,7 +178,7 @@ module fsk_sva_axi4 #(
         (i_arvalid && i_arready && (i_arburst == 2'b01)) |-> (r_arb_end_addr <= 17'd4096);
     endproperty
     a_axi4_ar_no_4kb_cross: assert property (p_axi4_ar_no_4kb_cross)
-        else $error("[fsk_sva_axi4] AR INCR 突发跨越 4KB 边界");
+        else $error("[wb_sva_axi4] AR INCR 突发跨越 4KB 边界");
     c_axi4_ar_no_4kb_cross: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_arvalid && i_arready && (i_arburst == 2'b01)) && (r_arb_end_addr <= 17'd4096)
@@ -193,7 +193,7 @@ module fsk_sva_axi4 #(
              ((i_awaddr[11:0] & ((12'd1 << i_awsize) - 12'd1)) == 12'd0));
     endproperty
     a_axi4_aw_wrap_legal: assert property (p_axi4_aw_wrap_legal)
-        else $error("[fsk_sva_axi4] WRAP 突发长度或对齐非法");
+        else $error("[wb_sva_axi4] WRAP 突发长度或对齐非法");
     c_axi4_aw_wrap_legal: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_awvalid && i_awready) && (i_awburst == 2'b10) &&
@@ -208,7 +208,7 @@ module fsk_sva_axi4 #(
              ((i_araddr[11:0] & ((12'd1 << i_arsize) - 12'd1)) == 12'd0));
     endproperty
     a_axi4_ar_wrap_legal: assert property (p_axi4_ar_wrap_legal)
-        else $error("[fsk_sva_axi4] AR WRAP 突发长度或对齐非法");
+        else $error("[wb_sva_axi4] AR WRAP 突发长度或对齐非法");
     c_axi4_ar_wrap_legal: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_arvalid && i_arready) && (i_arburst == 2'b10) &&
@@ -222,7 +222,7 @@ module fsk_sva_axi4 #(
             (w_active_valid && (i_wlast == (w_beat_cnt == {1'b0, w_active_len})));
     endproperty
     a_axi4_wlast_matches_awlen: assert property (p_axi4_wlast_matches_awlen)
-        else $error("[fsk_sva_axi4] WLAST 与在途 AWLEN 不匹配");
+        else $error("[wb_sva_axi4] WLAST 与在途 AWLEN 不匹配");
     c_axi4_wlast_matches_awlen: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         i_wvalid && i_wready && w_active_valid && i_wlast &&
@@ -237,7 +237,7 @@ module fsk_sva_axi4 #(
              ((i_wstrb & (~w_strb_mask)) == '0));
     endproperty
     a_axi4_wstrb_aligned: assert property (p_axi4_wstrb_aligned)
-        else $error("[fsk_sva_axi4] WSTRB 超出当前拍有效字节通道窗口");
+        else $error("[wb_sva_axi4] WSTRB 超出当前拍有效字节通道窗口");
     c_axi4_wstrb_aligned: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         i_wvalid && w_active_valid && ($countones(i_wstrb) <= (1 << w_active_size)) &&
@@ -250,7 +250,7 @@ module fsk_sva_axi4 #(
         i_bvalid |-> ((w_outstanding != 8'd0) || (i_awvalid && i_awready));
     endproperty
     a_axi4_no_ghost_bid: assert property (p_axi4_no_ghost_bid)
-        else $error("[fsk_sva_axi4] 出现幽灵 B 响应");
+        else $error("[wb_sva_axi4] 出现幽灵 B 响应");
     c_axi4_no_ghost_bid: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         i_bvalid && i_bready && (w_outstanding != 8'd0)
@@ -261,7 +261,7 @@ module fsk_sva_axi4 #(
         i_rvalid |-> ((r_outstanding != 8'd0) || (i_arvalid && i_arready));
     endproperty
     a_axi4_no_ghost_rid: assert property (p_axi4_no_ghost_rid)
-        else $error("[fsk_sva_axi4] 出现幽灵 R 响应");
+        else $error("[wb_sva_axi4] 出现幽灵 R 响应");
     c_axi4_no_ghost_rid: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         i_rvalid && i_rready && (r_outstanding != 8'd0)

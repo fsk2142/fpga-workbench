@@ -1,8 +1,8 @@
 // ============================================================================
-// fsk_sva_axil.svh - AXI-Lite 响应通道协议断言与覆盖属性（inline include）
+// wb_sva_axil.svh - AXI-Lite 响应通道协议断言与覆盖属性（inline include）
 // 重点约束 BVALID/RVALID 在 BREADY/RREADY 拉高前保持稳定，防止响应丢失。
 // ============================================================================
-module fsk_sva_axil (
+module wb_sva_axil (
     input logic        i_clk,
     input logic        i_rst_n,
     input logic        i_awvalid,
@@ -45,7 +45,7 @@ module fsk_sva_axil (
         (i_bvalid && !i_bready) |=> (i_bvalid && $stable(i_bresp));
     endproperty
     a_axil_bvalid_stable: assert property (p_axil_bvalid_stable)
-        else $error("[fsk_sva_axil] BVALID 未保持到 BREADY 或 BRESP 变化");
+        else $error("[wb_sva_axil] BVALID 未保持到 BREADY 或 BRESP 变化");
     c_axil_bvalid_stable: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_bvalid && !i_bready) ##1 (i_bvalid && i_bready)
@@ -57,7 +57,7 @@ module fsk_sva_axil (
         (i_rvalid && !i_rready) |=> (i_rvalid && $stable({i_rdata, i_rresp}));
     endproperty
     a_axil_rvalid_stable: assert property (p_axil_rvalid_stable)
-        else $error("[fsk_sva_axil] RVALID 未保持到 RREADY 或 RDATA/RRESP 变化");
+        else $error("[wb_sva_axil] RVALID 未保持到 RREADY 或 RDATA/RRESP 变化");
     c_axil_rvalid_stable: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         (i_rvalid && !i_rready) ##1 (i_rvalid && i_rready)
@@ -70,7 +70,7 @@ module fsk_sva_axil (
                       ((i_awvalid && i_awready) && (i_wvalid && i_wready)));
     endproperty
     a_axil_no_ghost_bvalid: assert property (p_axil_no_ghost_bvalid)
-        else $error("[fsk_sva_axil] 出现无对应写请求的幽灵 BVALID");
+        else $error("[wb_sva_axil] 出现无对应写请求的幽灵 BVALID");
     c_axil_no_ghost_bvalid: cover property (
         @(posedge i_clk) disable iff (!i_rst_n)
         i_bvalid && i_bready && (aw_pending > 0) && (w_pending > 0)

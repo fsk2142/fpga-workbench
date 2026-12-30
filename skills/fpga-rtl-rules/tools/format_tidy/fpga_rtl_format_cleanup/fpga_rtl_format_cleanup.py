@@ -185,7 +185,7 @@ def atomic_write(path, raw, expected):
 
 
 def run(argv=None):
-    parser = argparse.ArgumentParser(description="机械整理 FSK 库级 RTL。默认预演。", allow_abbrev=False)
+    parser = argparse.ArgumentParser(description="机械整理 FPGAWorkbench 库级 RTL。默认预演。", allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="预演并执行静态复核")
     mode.add_argument("--apply", action="store_true", help="将复核通过的改动写回")

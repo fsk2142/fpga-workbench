@@ -1,7 +1,7 @@
 """Vivado 2025.2 OOC quantified gate helpers (standard library only).
 
 This module implements the quantitative checks used by
-``fsk_wb.py doc update-synth --ooc-gate``:
+``fpga_wb.py doc update-synth --ooc-gate``:
 
 * dual-stage timing calibration (N_green / N_red + WNS window)
 * joint Control Set assessment (6-level priority)

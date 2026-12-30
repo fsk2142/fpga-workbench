@@ -19,7 +19,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // 复位定序状态：IDLE -> ISO -> RST_ASSERT -> WAIT_LOCK -> RST_RELEASE -> ISO_OFF
@@ -133,7 +133,7 @@ end
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入本片段并按 `V9` 隔离复位与无复位寄存器块。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入本片段并按 `V9` 隔离复位与无复位寄存器块。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
 3. 仿真注入运行中途软复位、单侧复位与慢时钟频偏，确认无伪造计数事件与半帧握手。
 4. 综合后复核 CDC/RDC 报告，确认所有异步复位均来自同步释放器或输入端口直连。

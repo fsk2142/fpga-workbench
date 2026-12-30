@@ -1,6 +1,6 @@
 # XDC 全生命周期规范与 Vivado 2025.2 QoR 收敛手册
 
-按需阅读：编写或审计模块/板级 XDC、排查 OOC 或实现阶段时序违例（Setup/Hold/WPWS/Control Set/拥塞）时使用本手册。工具命令与方法以当前工作台已实装流程为准：`synth/run_synth.ps1`、`fsk_wb.py doc update-synth <module> --ooc-gate`、`fsk_wb.py doctor <subsystem> --strict` 与 `workbench_path_slicer.py`（输出 `crit_slice.json`）。
+按需阅读：编写或审计模块/板级 XDC、排查 OOC 或实现阶段时序违例（Setup/Hold/WPWS/Control Set/拥塞）时使用本手册。工具命令与方法以当前工作台已实装流程为准：`synth/run_synth.ps1`、`fpga_wb.py doc update-synth <module> --ooc-gate`、`fpga_wb.py doctor <subsystem> --strict` 与 `workbench_path_slicer.py`（输出 `crit_slice.json`）。
 
 ## 1. XDC 加载顺序、编写顺序与模块/板级边界
 
@@ -41,7 +41,7 @@ Vivado 严格按 `PROCESSING_ORDER` 五阶段加载全部 XDC/Tcl 约束文件�
 
 - 凡两个时钟域之间存在需要偏斜上限约束的多比特 CDC（手写格雷码/握手，或例化 `xpm_fifo_async`、`xpm_fifo_axis`、`xpm_cdc_gray`、`xpm_cdc_handshake` 之一），**严禁**对同一时钟对使用 `set_clock_groups -asynchronous`；最高优先级时钟组会静默废除内部 `set_max_delay -datapath_only` 与 `set_bus_skew` 并触发 `TIMING-24`。
 - 正确做法：仅对剩余单比特同步路径书写路径级 `set_false_path`；多比特 CDC 使用 `set_max_delay -datapath_only <min(T_src, T_dst)>`（XPM Scoped XDC 已内置时无需重复添加）。
-- 写完例外后运行 `fsk_wb.py doctor <subsystem> --strict` 核查 D4 约束规则；出现 `TIMING-24` 必须重构约束，不得用 `WAIVE` 掩盖。
+- 写完例外后运行 `fpga_wb.py doctor <subsystem> --strict` 核查 D4 约束规则；出现 `TIMING-24` 必须重构约束，不得用 `WAIVE` 掩盖。
 
 ## 2. 虚拟时钟与 SDR/DDR 延迟公式全表
 
@@ -94,7 +94,7 @@ Vivado 静态时序引擎中，`-setup` 默认以目的时钟（`-end`）为基�
 
 ## 5. Vivado 2025.2 QoR 与时序收敛对症改 RTL 处方表
 
-当 `fsk_wb.py doc update-synth <module> --ooc-gate` 或 `workbench_path_slicer.py` 报出违例时，严格执行“零延迟等价重构第一优先 -> 增减拍数前先改设计卡 -> 连续两轮未收敛即架构熔断”纪律。先按已落地的 `workbench_ooc_gate.py` 跨代级数校准模型与 UG949 Cell/Net 占比分界线定位主导矛盾（速度等级系数 `-1` 为 1.18、`-2` 为 1.00、`-3` 为 0.90；OOC 绿线门槛为 `WNS >= min(2.50, max(0.50, 0.20*T_clk))` 且 `Logic Levels <= N_green`），再按下表逐症施治。
+当 `fpga_wb.py doc update-synth <module> --ooc-gate` 或 `workbench_path_slicer.py` 报出违例时，严格执行“零延迟等价重构第一优先 -> 增减拍数前先改设计卡 -> 连续两轮未收敛即架构熔断”纪律。先按已落地的 `workbench_ooc_gate.py` 跨代级数校准模型与 UG949 Cell/Net 占比分界线定位主导矛盾（速度等级系数 `-1` 为 1.18、`-2` 为 1.00、`-3` 为 0.90；OOC 绿线门槛为 `WNS >= min(2.50, max(0.50, 0.20*T_clk))` 且 `Logic Levels <= N_green`），再按下表逐症施治。
 
 | 违例 / QoR 症状分类 | 量化判据（Vivado 2025.2 / OOC Gate） | 底层物理根因 | 对症改 RTL 处方（第一优先） | 辅助约束/工具选项与禁区 |
 | --- | --- | --- | --- | --- |
@@ -107,4 +107,4 @@ Vivado 静态时序引擎中，`-setup` 默认以目的时钟（`-end`）为基�
 | **Rent 拥塞与 LUT6 纠缠** | `report_design_analysis -complexity` 叶节点 `> 15,000` 且 Rent `> 0.65` 或 Avg Fanout `> 4.0`（WARN），Rent `> 0.85`（FAIL）；拥塞 Level `>= 4` | 巨型全连接 Crossbar、宽动态桶形移位（M17b）、过量宽 MUX（Versal 已取消 MUXF7/8/9）、过量 0/1 级伪流水破坏 1:1 LUT:FF 比例 | 巨型 Crossbar 拆为两级树或分时交换；`>= 64` bit 动态移位拆 2 级流水；清理无益伪流水恢复近 1:1 LUT:FF 比例；Versal 跨 SLR 宽总线迁至 Modular NoC | 拥塞单元设 `MUXF_REMAP` / 关闭 LUT Combining；布线后用 `report_qor_suggestions` 调策略 |
 | **SRL 误吸与 `shreg_extract="no"`** | 跨 SLR 流水或关键路径被自动打包进 SRL16/SRL32 导致出口 Tcko 恶化、无法分散布局或阻断 Retiming | `>= 3` 级无复位连续同构移位寄存默认触发 SRL 推断，且 `SHREG_EXTRACT` 优先级高于 `SRL_STYLE` | **必加** `(* shreg_extract = "no" *)` 的三大场景：跨 SLR 流水寄存链、远距跨时钟区纯走线打拍、需 `synth_design -retiming` 平衡的寄存器边界；普通 `>= 4` 拍局部延迟线改标 `(* srl_style = "srl_reg" *)` 保留末级 FF 改善输出时序 | 严禁对同一对象同时混设矛盾的 `SHREG_EXTRACT`、`SRL_STYLE` 与 `-shreg_min_size` |
 
-> 交付前确认：重构后的改动遵守“零延迟等价优先”纪律；所有时序例外在 `fsk_wb.py doctor <subsystem> --strict` 下零 `TIMING-24` 且 `TIMING-18 == 0`；板级 XDC 仍保持单文件 `xdc/<TOP>.xdc` 六段结构。
+> 交付前确认：重构后的改动遵守“零延迟等价优先”纪律；所有时序例外在 `fpga_wb.py doctor <subsystem> --strict` 下零 `TIMING-24` 且 `TIMING-18 == 0`；板级 XDC 仍保持单文件 `xdc/<TOP>.xdc` 六段结构。

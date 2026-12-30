@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SKILL_ROOT = PLUGIN_ROOT / "skills/fpga-rtl-rules"
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
-CLI = SCRIPTS_DIR / "fsk_wb.py"
+CLI = SCRIPTS_DIR / "fpga_wb.py"
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))

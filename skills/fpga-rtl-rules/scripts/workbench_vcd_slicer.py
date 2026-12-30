@@ -678,7 +678,7 @@ def _default_wlf_work_dir(input_file: Path) -> Path:
         return resolved.parent / f"wave_slice_{os.getpid()}"
     return (
         Path(tempfile.gettempdir())
-        / "fsk_wb_wave_slice"
+        / "fpga_wb_wave_slice"
         / f"run_{os.getpid()}"
     )
 

@@ -6,7 +6,7 @@
         @(posedge @@I_CLK@@);
         #1fs;
         if (@@O_DATA@@ !== '0) $fatal(1, "Domain @@INDEX@@ reset failed");
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         cov_@@INDEX@@.sample(0);
 `endif
 
@@ -15,7 +15,7 @@
         @(posedge @@I_CLK@@);
         #1fs;
         if (@@O_DATA@@ !== '1) $fatal(1, "Domain @@INDEX@@ capture failed");
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         cov_@@INDEX@@.sample(1);
 `endif
 
@@ -25,7 +25,7 @@
         @(posedge @@I_CLK@@);
         #1fs;
         if (@@O_DATA@@ !== '1) $fatal(1, "Domain @@INDEX@@ hold failed");
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         cov_@@INDEX@@.sample(2);
 `endif
     endtask

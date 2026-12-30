@@ -18,10 +18,10 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
-// 落盘前先执行 fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register 生成标准十节骨架，再迁入本单驱动核心片段
+// 落盘前先执行 fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register 生成标准十节骨架，再迁入本单驱动核心片段
 // 参数说明：UNMAPPED_SLVERR=1 未映射地址返回 SLVERR，=0 返回 OKAY 且读回 0
 localparam logic [ADDR_W-1:0] ADDR_CTRL   = ADDR_W'('h00);
 localparam logic [ADDR_W-1:0] ADDR_STAT   = ADDR_W'('h04);
@@ -144,6 +144,6 @@ end
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 核对每个寄存器唯一驱动。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
-3. 仿真覆盖 W1C 同拍冲突、W1P 单拍宽度、Shadow 帧首提交、64 位进位沿原子快照、未映射读写响应与反压停顿；OOC 综合后执行 `fsk_wb.py doc update-synth` 检查逻辑级数。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 核对每个寄存器唯一驱动。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+3. 仿真覆盖 W1C 同拍冲突、W1P 单拍宽度、Shadow 帧首提交、64 位进位沿原子快照、未映射读写响应与反压停顿；OOC 综合后执行 `fpga_wb.py doc update-synth` 检查逻辑级数。

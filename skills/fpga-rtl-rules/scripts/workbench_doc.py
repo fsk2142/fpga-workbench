@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from fsk_wb import CHECK, python_command
+from fpga_wb import CHECK, python_command
 from workbench_hygiene import compute_rtl_sha256, load_manifest
 import workbench_ooc_gate
 import workbench_cov_parser
@@ -687,7 +687,7 @@ def cmd_update_synth(args) -> int:
         rtl_dir = module / "rtl"
         latest_rtl = max((p.stat().st_mtime_ns for p in rtl_dir.rglob("*") if p.is_file()), default=0) if rtl_dir.is_dir() else 0
         if latest_rtl and util_path.stat().st_mtime_ns < latest_rtl:
-            print(f"[WARN] {util_path} 早于 RTL 修改时间，请重新运行 fsk_wb.py run synth {module.name}。", file=sys.stderr)
+            print(f"[WARN] {util_path} 早于 RTL 修改时间，请重新运行 fpga_wb.py run synth {module.name}。", file=sys.stderr)
         cmd_match = re.search(r"^\|\s*Command\s*:\s*report_utilization\s+-file\s+(.+)$", util_path.read_text(encoding="utf-8-sig", errors="replace"), re.M)
         if cmd_match:
             cmd_target = cmd_match.group(1).strip().replace("\\", "/")
@@ -778,7 +778,7 @@ def cmd_update_synth(args) -> int:
         "## 1. 复现命令\n\n"
         "```powershell\n"
         "# 在子系统根目录执行（底层脚本：synth/run_synth.ps1）\n"
-        f"python -B <skill>/scripts/fsk_wb.py run synth {module.name}\n"
+        f"python -B <skill>/scripts/fpga_wb.py run synth {module.name}\n"
         "```\n\n"
         "底层脚本：`synth/run_synth.ps1`（`run synth` 自动调用并隔离产物至 `../build/"
         f"{module.name}/synth/`）。\n\n"
@@ -884,8 +884,8 @@ def cmd_update_impl(args) -> int:
         "## 1. 复现命令\n\n"
         "```powershell\n"
         "# 在子系统根目录执行（底层脚本：prj/run_vivado.ps1）\n"
-        f"python -B <skill>/scripts/fsk_wb.py run board {board.name} --step create\n"
-        f"python -B <skill>/scripts/fsk_wb.py run board {board.name} --step bit\n"
+        f"python -B <skill>/scripts/fpga_wb.py run board {board.name} --step create\n"
+        f"python -B <skill>/scripts/fpga_wb.py run board {board.name} --step bit\n"
         "```\n\n"
         "底层脚本：`prj/run_vivado.ps1`（`-Step create` / `-Step bit`）。\n\n"
         "## 2. 资源与布线后时序汇总\n\n"
@@ -1079,7 +1079,7 @@ def cmd_update_verif(args) -> int:
         "## 1. 复现命令\n\n"
         "```powershell\n"
         "# 在子系统根目录执行（底层脚本：verif/run_all.ps1）\n"
-        f"python -B <skill>/scripts/fsk_wb.py run sim {module.name}\n"
+        f"python -B <skill>/scripts/fpga_wb.py run sim {module.name}\n"
         "```\n\n"
         "底层脚本：`verif/run_all.ps1`。\n"
         "产物（`work/`、日志、UCDB 与 `summary.json`）默认写入 `../build/"
@@ -1211,8 +1211,8 @@ def cmd_sync_lint(args) -> int:
         f"- **总结论**：{overall} ｜ **更新日期**：{date.today().isoformat()} ｜ `rtl_sha256: {rtl_hash}`\n\n"
         "| 检查项 | 结论 | 关键指标 | 工具 | 证据 |\n"
         "| --- | --- | --- | --- | --- |\n"
-        f"| RTL 格式 (`core`) | {core_status} | {core_metric} | fsk_wb | [rtl/](../rtl/) |\n"
-        f"| RTL 习惯 (`habits`) | {habits_status} | {habits_metric} | fsk_wb | [rtl/](../rtl/) |\n"
+        f"| RTL 格式 (`core`) | {core_status} | {core_metric} | fpga_wb | [rtl/](../rtl/) |\n"
+        f"| RTL 习惯 (`habits`) | {habits_status} | {habits_metric} | fpga_wb | [rtl/](../rtl/) |\n"
         f"| 功能仿真 | {v_status} | 双 TB 回归 | {v_tool} | [verif.md](../verif/verif.md) |\n"
         f"| 覆盖率 | {v_status} | {cov_summary} | vcover | [verif.md](../verif/verif.md) |\n"
         f"| OOC 综合与时序 | {s_status} | {s_metric} | {s_tool} | [synth.md](../synth/synth.md) |\n"

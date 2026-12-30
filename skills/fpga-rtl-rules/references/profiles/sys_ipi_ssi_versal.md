@@ -71,6 +71,6 @@ endmodule
 
 1. 在 `spec/spec.md` 登记目标器件族、是否为 SSI 多 SLR、是否使用 IPI Block Design 与 NoC。
 2. IPI 封装后运行 `validate_bd_design`，确认接口推断、地址映射与时钟域归属无报错。
-3. OOC 综合后执行 `fsk_wb.py doc update-synth`，核对 `synth.md` 器件声明与 `manifest.part` 一致。
+3. OOC 综合后执行 `fpga_wb.py doc update-synth`，核对 `synth.md` 器件声明与 `manifest.part` 一致。
 4. SSI 器件核对跨 SLR 流水级数、`CLOCKREGION` Pblock 与 `phys_opt_design -slr_crossing_opt`。
 5. Versal 核对 DSP58 位宽/复位策略、Retiming 边界与 NoC QoS 报告。

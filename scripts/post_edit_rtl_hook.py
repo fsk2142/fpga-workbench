@@ -20,7 +20,7 @@ SEMANTIC_LINT = PLUGIN_ROOT / "skills/fpga-rtl-rules/tools/semantic_lint/semanti
 EDIT_TOOLS = {"write_to_file", "replace_file_content", "multi_replace_file_content", "write_file", "edit_file"}
 DIAG_EXTENSIONS = {".sv", ".svh", ".v", ".md", ".py", ".ps1", ".tcl", ".do", ".xdc", ".txt", ".json", ".ini"}
 EXTRA_EXCLUSIONS = {"build", "dist", "gen", "test", "simulation", "test_bench"}
-SPOOL_DIR = ".fsk-fpga-workbench-rtl"
+SPOOL_DIR = ".fpga-workbench-rtl"
 PENDING_NAME = re.compile(r"[0-9a-f]{32}\.pending")
 MAX_PENDING = 32
 MAX_DIAGNOSTICS = 12
@@ -105,8 +105,11 @@ def nearest_manifest_root(target, root):
 
 
 def append_semantic_diagnostics(diagnostics, root, relative, target):
-    """Auto-enabled semantic lint hook when pyslang >= 12.3 is installed (opt-out via FSK_WB_HOOK_SEMANTIC=0); fail-open on timeout/OSError/unavailable."""
-    if os.environ.get("FSK_WB_HOOK_SEMANTIC", "").strip().lower() in {"0", "false", "no", "off"}:
+    """Auto-enabled semantic lint hook when pyslang >= 12.3 is installed (opt-out via FPGA_WB_HOOK_SEMANTIC=0); fail-open on timeout/OSError/unavailable."""
+    raw_flag = os.environ.get("FPGA_WB_HOOK_SEMANTIC")
+    if raw_flag is None:
+        raw_flag = os.environ.get("FSK_WB_HOOK_SEMANTIC", "")
+    if raw_flag.strip().lower() in {"0", "false", "no", "off"}:
         return diagnostics
     if nearest_manifest_root(target, root) is None:
         return diagnostics
@@ -283,7 +286,7 @@ def check_edit(payload):
             "line": first_tidy_line,
             "reason": (
                 f"可一键机修格式项共 {total_tidy} 处（{breakdown}）；"
-                f"逻辑修改完成后请直接运行 fsk_wb.py gate --fix {relative.as_posix()}，勿手工数空格。"
+                f"逻辑修改完成后请直接运行 fpga_wb.py gate --fix {relative.as_posix()}，勿手工数空格。"
             )[:360],
         }
         if len(diagnostics) >= MAX_DIAGNOSTICS:
@@ -383,16 +386,16 @@ def consume_feedback(payload):
     data = json.dumps({"diagnostics": values}, ensure_ascii=False)
     if all(item.get("rule") == "TIDY" for item in values):
         message = (
-            "FSK RTL post-edit note (info): only auto-tidyable formatting items remain. "
+            "FPGAWorkbench RTL post-edit note (info): only auto-tidyable formatting items remain. "
             "If you are in the middle of a multi-step refactor, finish your logic edits first and "
-            "run 'fsk_wb.py gate --fix' once at the end instead of counting spaces manually.\n"
+            "run 'fpga_wb.py gate --fix' once at the end instead of counting spaces manually.\n"
             + data
         )
     else:
         message = (
-            "FSK RTL post-edit checks found serious violations after the latest edits. "
+            "FPGAWorkbench RTL post-edit checks found serious violations after the latest edits. "
             "Prioritize hardware/semantic/logic/naming findings directly (if mid-refactor, finish logic edits first); "
-            "for any folded 'TIDY' summary entry, run 'fsk_wb.py gate --fix' once logic edits finish. "
+            "for any folded 'TIDY' summary entry, run 'fpga_wb.py gate --fix' once logic edits finish. "
             f"This message includes up to {MAX_DIAGNOSTICS} entries.\n"
             + data
         )

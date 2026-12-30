@@ -253,7 +253,7 @@ def _classify_write(name, lhs_text, rhs, unpacked_arrays=None):
 
 
 def check(source):
-    """拦截非打拍寄存器滥用 _r/_rr 后缀（FSK 单一语义口径）。"""
+    """拦截非打拍寄存器滥用 _r/_rr 后缀（FPGAWorkbench 单一语义口径）。"""
     units, comb_assign, comb_proc, clocked_writes, unpacked_arrays = _collect_signal_drives(source)
     for declaration in REG_DECLARATION.finditer(source.code):
         name = declaration["name"]

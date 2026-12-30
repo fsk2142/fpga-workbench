@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 
-from fsk_wb import CHECK, CHECK_DIR, python_command
+from fpga_wb import CHECK, CHECK_DIR, python_command
 from workbench_hygiene import compute_rtl_sha256
 
 sys.path.insert(0, str(CHECK_DIR))

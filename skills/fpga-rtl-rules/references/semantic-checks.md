@@ -1,15 +1,15 @@
 # 可选语义静态检查（M01–M29，37 条原子规则，pyslang 12.3+）
 
-本页描述 `skills/fpga-rtl-rules/tools/semantic_lint/` 下的可选语义检查引擎（覆盖 `M01`–`M29` 共 37 条原子规则）。它默认不参与 `core`/`habits` 门禁，`format_tidy/fpga_rtl_format_check/` 与默认 `fsk_wb.py doctor` 均不导入 `pyslang`。启用前请确认 Python ≥ 3.11 且安装 `pyslang >= 12.3`。
+本页描述 `skills/fpga-rtl-rules/tools/semantic_lint/` 下的可选语义检查引擎（覆盖 `M01`–`M29` 共 37 条原子规则）。它默认不参与 `core`/`habits` 门禁，`format_tidy/fpga_rtl_format_check/` 与默认 `fpga_wb.py doctor` 均不导入 `pyslang`。启用前请确认 Python ≥ 3.11 且安装 `pyslang >= 12.3`。
 
 ## 1. 命令与退出码
 
 ```text
-python -B "<skill>/scripts/fsk_wb.py" check --profile semantic --json --root "<project>" "<module_dir_or_file>"
-python -B "<skill>/scripts/fsk_wb.py" doctor --semantic --json "<subsystem_or_module>"
+python -B "<skill>/scripts/fpga_wb.py" check --profile semantic --json --root "<project>" "<module_dir_or_file>"
+python -B "<skill>/scripts/fpga_wb.py" doctor --semantic --json "<subsystem_or_module>"
 ```
 
-`fsk_wb.py check --profile semantic` 在路由到语义引擎前剥离 `--profile semantic`，不会改动 `core`/`habits`/`full` 的检查器选择。也可以直接调用 `tools/semantic_lint/semantic_lint.py`，支持 `--root`、`--json`、`--no-amd-stubs`、`--part`、`--quick`、`--sweep-params`、`--rules`。
+`fpga_wb.py check --profile semantic` 在路由到语义引擎前剥离 `--profile semantic`，不会改动 `core`/`habits`/`full` 的检查器选择。也可以直接调用 `tools/semantic_lint/semantic_lint.py`，支持 `--root`、`--json`、`--no-amd-stubs`、`--part`、`--quick`、`--sweep-params`、`--rules`。
 
 - `--quick`：快速单轮模式，跳过 `M15`/`M16`/`M18`–`M20`/`M25` 与 `--sweep-params`（`M28`）等慢速扩展检查；编辑后 hook 默认使用该模式。
 - `--sweep-params`：按需启用 `M28` 参数边界极值扫描（默认关闭），仅首轮编译 0 `M05` 且无 `unresolved` 时执行。
@@ -53,7 +53,7 @@ JSON 报告包含 `tool`、`profile: "semantic"`、`status`、`availability`（�
 | M19c | `serious` | AST (`ASYNC_REG` 同源跨链扇出检查) | 同一源时钟域寄存器扇出到同一目的域的 `>= 2` 条 `ASYNC_REG` 同步链（CDC-11） | [cdc_rdc_xpm.md](profiles/cdc_rdc_xpm.md) | 可豁免 |
 | M20 | `serious` / `review` | AST 复位域传播 | 异步复位源寄存器驱动无复位或不同异步复位的目标寄存器（RDC）；枚举 FSM 寄存器为 `serious`，普通数据寄存器为 `review`（`warning_level="info"`）；同步链/XPM 边界跳过 | [p11_multiclock_reset_seq_rdc.md](patterns/p11_multiclock_reset_seq_rdc.md) | 可豁免 |
 | M21 | `serious` | AST (`always_ff` + `SignalEventControl`/`EventListControl`) | 异步复位敏感表中的复位信号由同模块组合表达式生成（如 `assign arst_n = i_rst_n & ~soft_clr;`），存在毛刺误复位风险；单纯线别名或输入端口直连不报 | [p11_multiclock_reset_seq_rdc.md](patterns/p11_multiclock_reset_seq_rdc.md) | 可豁免 |
-| M22 | `serious` | Slang `AnalysisManager` `inferred-latch` | `always_comb` 过程赋值路径不完整被推断为锁存器（与 FSK `V10` 对齐，覆盖 `always_comb` 过程）；独立归类为 M22（不混入 M05） | [rtl-constructs.md](rules/rtl-constructs.md) | 可豁免 |
+| M22 | `serious` | Slang `AnalysisManager` `inferred-latch` | `always_comb` 过程赋值路径不完整被推断为锁存器（与 FPGAWorkbench `V10` 对齐，覆盖 `always_comb` 过程）；独立归类为 M22（不混入 M05） | [rtl-constructs.md](rules/rtl-constructs.md) | 可豁免 |
 | M23a | `serious` | Slang `shift-count-overflow` | 移位量超过操作数位宽 | [p05_div_round_sat.md](patterns/p05_div_round_sat.md) | 可豁免 |
 | M23b | `serious` | Slang `signed-logical-shift` | 有符号向量误用逻辑右移 `>>`（应改用算术右移 `>>>`） | [p05_div_round_sat.md](patterns/p05_div_round_sat.md) | 可豁免 |
 | M23c | `serious` | AST 常量边界比较 | 无符号非恒定表达式与常量 `C < 0`、`C >= 2^W` 或 `0`/`2^W-1` 边界的恒真/恒假比较（编译期常量比较跳过） | [p05_div_round_sat.md](patterns/p05_div_round_sat.md) | 可豁免 |
@@ -108,8 +108,8 @@ manifest.semantic > manifest.deps 拓扑推导 > rtl/*.sv（及 .v）回退
 
 扫描源码、`closure.incdirs` 下 `.svh`/`.vh`/`.sv` 以及源码与头文件中被 `include` 直接引用的头文件，只编译实际引用到的桩文件；`--no-amd-stubs` 可关闭。
 
-`fsk_wb.py doctor --semantic` 为可选附加检查：发现按 `D8` 输出——`unavailable` 为 `WARN`（不报 ERROR、不假装通过），`unresolved` 为 `WARN`，未豁免 `serious` 为 `ERROR`，`review` 为 `INFO`。默认 `doctor` 与 `doctor --strict` 保持零依赖。
+`fpga_wb.py doctor --semantic` 为可选附加检查：发现按 `D8` 输出——`unavailable` 为 `WARN`（不报 ERROR、不假装通过），`unresolved` 为 `WARN`，未豁免 `serious` 为 `ERROR`，`review` 为 `INFO`。默认 `doctor` 与 `doctor --strict` 保持零依赖。
 
-Antigravity 编辑后 hook 检测到本机已安装 `pyslang >= 12.3` 且目标存在最近 `.fpga-workbench.json` 时，**默认开启** 8 秒超时 `--quick` 语义检查（可设 `FSK_WB_HOOK_SEMANTIC=0` 关闭），超时、OS 错误或退出码 `3` 时静默跳过，并优先排在非机修排版前输出匹配目标文件的未豁免 `serious` 发现。
+Antigravity 编辑后 hook 检测到本机已安装 `pyslang >= 12.3` 且目标存在最近 `.fpga-workbench.json` 时，**默认开启** 8 秒超时 `--quick` 语义检查（可设 `FPGA_WB_HOOK_SEMANTIC=0` 关闭），超时、OS 错误或退出码 `3` 时静默跳过，并优先排在非机修排版前输出匹配目标文件的未豁免 `serious` 发现。
 
 可选警告项 `inferred-latch`、`shift-count-overflow`、`signed-logical-shift` 与 `range-width-oob` 在运行时先通过 `findFromOptionName` 探测，仅在当前 pyslang 可识别时加入 `setWarningOptions`，避免未来版本选项改名导致启动失败。

@@ -6,8 +6,8 @@ globs: "**/rtl/**/*.sv, **/rtl/**/*.v"
 # RTL 排版、注释与命名规范（执行闭环）
 
 - 适用范围：自有 RTL 文件头须唯一匹配 `Author : FSK`（含 `rtl/board/`）；生成品、厂商 IP 与原语桩按范围规则跳过。
-- **执行优先顺序（一条龙闭环：先机改、后人修）**：编辑 RTL 后推荐直接运行 **`fsk_wb.py gate --fix <target>`**（或跨模块改动用 **`fsk_wb.py gate --fix --changed --root <project>`**）一步完成 26 条默认机械整理（`N6/R02/R06/R07/R08/R22–R24/R26–R29/R33/R34/R41/R43/R44/R46/R59/R60/R61/R63/V15/V16a/V16b/V25`，单规则冲突自动跳过不阻断其余修补；另可显式 `tidy --rule R03/V34`）+ `hw`（20 条硬件红线）+ `core`（75 条）+ `habits`（26 条）+ 自动 `semantic`（`M01`–`M29`），**不要手工数空格**。Antigravity 编辑后 Hook 采用单次合并扫描并自动将 26 条默认机修项折叠为单行 `TIDY` 提示（仅剩纯 `TIDY` 项时以轻提示不打断多步重构），优先逐条报告硬件红线与语义违规。
-- **预综合快筛门禁**：完成 `fsk_wb.py gate --fix` 后按 [workspace-hygiene.md](workspace-hygiene.md) 的四级闭环先跑 `fsk_wb.py est-timing <mod>` 再进入仿真/综合；退出码与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](workspace-hygiene.md)。
+- **执行优先顺序（一条龙闭环：先机改、后人修）**：编辑 RTL 后推荐直接运行 **`fpga_wb.py gate --fix <target>`**（或跨模块改动用 **`fpga_wb.py gate --fix --changed --root <project>`**）一步完成 26 条默认机械整理（`N6/R02/R06/R07/R08/R22–R24/R26–R29/R33/R34/R41/R43/R44/R46/R59/R60/R61/R63/V15/V16a/V16b/V25`，单规则冲突自动跳过不阻断其余修补；另可显式 `tidy --rule R03/V34`）+ `hw`（20 条硬件红线）+ `core`（75 条）+ `habits`（26 条）+ 自动 `semantic`（`M01`–`M29`），**不要手工数空格**。Antigravity 编辑后 Hook 采用单次合并扫描并自动将 26 条默认机修项折叠为单行 `TIDY` 提示（仅剩纯 `TIDY` 项时以轻提示不打断多步重构），优先逐条报告硬件红线与语义违规。
+- **预综合快筛门禁**：完成 `fpga_wb.py gate --fix` 后按 [workspace-hygiene.md](workspace-hygiene.md) 的四级闭环先跑 `fpga_wb.py est-timing <mod>` 再进入仿真/综合；退出码与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](workspace-hygiene.md)。
 
 ## 1. 硬件红线与核心排版网格（`--profile core`，75 条 = 20 条硬件红线 + 55 条核心排版）
 - **骨架**：86 列一体化头框；`Interface` 段框位于 `` `default_nettype none `` 空一行后、`module` 声明正上方；模块体内固定十节、包十节、接口六节，空节写 `// None.`；行宽上限 128 显示列；严禁 `/* ... */` 块注释与行尾注释。

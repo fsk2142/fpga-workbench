@@ -1,8 +1,8 @@
 // ============================================================================
-// fsk_sva_cdc.svh - CDC 断言与覆盖属性（Gray 指针 onehot0、握手稳定、脉冲宽度）
+// wb_sva_cdc.svh - CDC 断言与覆盖属性（Gray 指针 onehot0、握手稳定、脉冲宽度）
 // 适用：异步 FIFO 指针、xpm_cdc_* 边界或手写两级触发器同步器验证。
 // ============================================================================
-module fsk_sva_cdc #(
+module wb_sva_cdc #(
     parameter int PTR_W = 4
 ) (
     input logic             i_clk_a,
@@ -24,7 +24,7 @@ module fsk_sva_cdc #(
         $onehot0(i_gray_ptr_a ^ $past(i_gray_ptr_a));
     endproperty
     a_cdc_gray_onehot0: assert property (p_cdc_gray_onehot0)
-        else $error("[fsk_sva_cdc] 源域 Gray 指针跳变翻转超过 1 位");
+        else $error("[wb_sva_cdc] 源域 Gray 指针跳变翻转超过 1 位");
     c_cdc_gray_onehot0: cover property (
         @(posedge i_clk_a) disable iff (!i_rst_a_n)
         $onehot0(i_gray_ptr_a ^ $past(i_gray_ptr_a)) &&
@@ -37,7 +37,7 @@ module fsk_sva_cdc #(
         !$isunknown(i_gray_ptr_b);
     endproperty
     a_cdc_gray_known_b: assert property (p_cdc_gray_known_b)
-        else $error("[fsk_sva_cdc] 目的域采样 Gray 指针出现 X/Z");
+        else $error("[wb_sva_cdc] 目的域采样 Gray 指针出现 X/Z");
     c_cdc_gray_known_b: cover property (
         @(posedge i_clk_b) disable iff (!i_rst_b_n)
         !$isunknown(i_gray_ptr_b) && (i_gray_ptr_b != '0)
@@ -49,7 +49,7 @@ module fsk_sva_cdc #(
         (i_req && !i_ack) |=> (i_req && $stable(i_data));
     endproperty
     a_cdc_handshake_stable: assert property (p_cdc_handshake_stable)
-        else $error("[fsk_sva_cdc] 握手期间 REQ 或数据发生变化");
+        else $error("[wb_sva_cdc] 握手期间 REQ 或数据发生变化");
     c_cdc_handshake_stable: cover property (
         @(posedge i_clk_a) disable iff (!i_rst_a_n)
         (i_req && !i_ack) ##1 (i_req && $stable(i_data) && i_ack)
@@ -61,7 +61,7 @@ module fsk_sva_cdc #(
         i_pulse_b |=> !i_pulse_b;
     endproperty
     a_cdc_pulse_single_cycle: assert property (p_cdc_pulse_single_cycle)
-        else $error("[fsk_sva_cdc] 脉冲同步输出超过 1 个 clk_b 周期");
+        else $error("[wb_sva_cdc] 脉冲同步输出超过 1 个 clk_b 周期");
     c_cdc_pulse_single_cycle: cover property (
         @(posedge i_clk_b) disable iff (!i_rst_b_n)
         i_pulse_b ##1 !i_pulse_b
@@ -73,7 +73,7 @@ module fsk_sva_cdc #(
         i_pulse_a |=> !i_pulse_a;
     endproperty
     a_cdc_pulse_source_width: assert property (p_cdc_pulse_source_width)
-        else $error("[fsk_sva_cdc] 源域脉冲宽度超过 1 个 clk_a 周期");
+        else $error("[wb_sva_cdc] 源域脉冲宽度超过 1 个 clk_a 周期");
     c_cdc_pulse_source_width: cover property (
         @(posedge i_clk_a) disable iff (!i_rst_a_n)
         i_pulse_a ##1 !i_pulse_a

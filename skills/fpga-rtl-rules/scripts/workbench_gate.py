@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""用途：面向 AI 与工程师的一条龙 RTL 闭环门禁（fsk_wb.py gate）。
+"""用途：面向 AI 与工程师的一条龙 RTL 闭环门禁（fpga_wb.py gate）。
 
 一步串联：可选 tidy --apply -> core（含 20 条硬件红线）+ habits + 自动探测 pyslang 语义检查，
 按 P0 硬件红线 / P1 语义缺陷 / P2 命名与习惯 / P3 残余排版分层输出，严格防假通过。
@@ -266,7 +266,7 @@ def run_gate(target: Path | None, *, root: Path | None = None, do_fix: bool = Fa
         and semantic_ok
     )
     return {
-        "tool": "fsk_wb_gate",
+        "tool": "fpga_wb_gate",
         "target": str(target) if target is not None else str(effective_root),
         "changed_only": changed,
         "passed": passed,
@@ -331,7 +331,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
-        description="FSK FPGA 一条龙 RTL 闭环门禁（tidy + hw/core + habits + 自动 semantic）",
+        description="FPGAWorkbench 一条龙 RTL 闭环门禁（tidy + hw/core + habits + 自动 semantic）",
         allow_abbrev=False,
     )
     parser.add_argument("target", nargs="?", type=Path, help="目标 RTL 文件、模块目录或子系统目录（--changed 时可省略）")

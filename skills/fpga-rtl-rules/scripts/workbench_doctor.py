@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from fsk_wb import CHECK, SEMANTIC_LINT, python_command
+from fpga_wb import CHECK, SEMANTIC_LINT, python_command
 from workbench_hygiene import (
     DATED_MD_RE,
     FUZZY_SCRIPT_NAMES,
@@ -1158,7 +1158,7 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
         lint_text = lint_md.read_text(encoding="utf-8-sig", errors="replace")
         m_hash = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", lint_text)
         if not m_hash:
-            _add_issue(issues, "D6", "WARN", _join_rel(rel_mod, "spec/lint.md"), "未记录 rtl_sha256，请运行 fsk_wb.py doc sync-lint <mod> --check。")
+            _add_issue(issues, "D6", "WARN", _join_rel(rel_mod, "spec/lint.md"), "未记录 rtl_sha256，请运行 fpga_wb.py doc sync-lint <mod> --check。")
         elif m_hash.group(1)[:12].lower() != expected_hash.lower():
             _add_issue(
                 issues,

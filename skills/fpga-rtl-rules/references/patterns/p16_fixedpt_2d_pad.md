@@ -20,7 +20,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // ==================== P16-A：Qm.n 奇偶收敛舍入 + 对称饱和 + 防取反溢出 ====================
@@ -136,7 +136,7 @@ assign o_neg  = -i_data;
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 核对复位与无复位寄存器分块隔离。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core`、`habits` 门禁；语义检查确认无 `M02`/`M22`/`M28` 违例。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，迁入片段并按 `V9` 核对复位与无复位寄存器分块隔离。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core`、`habits` 门禁；语义检查确认无 `M02`/`M22`/`M28` 违例。
 3. 仿真覆盖恰为 0.5 的正负数、最大/最小溢出边界、`-2^(W-1)` 取反、Zero/Replicate/Mirror-101 四角像素及 Early-SOF/缺 EOL 恢复。
 4. 检查 `spec/spec.md` 已登记 `OUT_W/SHIFT/IN_W` 的 R65 守卫，并对 `OUT_W=2` 与 `IN_W-SHIFT=OUT_W` 极值参数重新编译。

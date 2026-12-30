@@ -20,7 +20,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // ==================== P17-A：2FF ASYNC_REG + 稳定计数去抖 + 单拍上升沿 ====================
@@ -140,7 +140,7 @@ assign io_ext_pad  = i_core_io_t ? 1'bz : i_core_io_out;
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
 3. 仿真将 `STABLE_CYCLES` 缩微重载并覆盖短毛刺、电平抖动、持续卡死看门狗、W1C 同拍冲突、水位峰值清零与 `pad_t` 上电高阻。
-4. 综合后核对 `IOBUF` 唯一例化点、`ASYNC_REG` 未被复制、无内部三态，并执行 `fsk_wb.py doc update-synth`。
+4. 综合后核对 `IOBUF` 唯一例化点、`ASYNC_REG` 未被复制、无内部三态，并执行 `fpga_wb.py doc update-synth`。

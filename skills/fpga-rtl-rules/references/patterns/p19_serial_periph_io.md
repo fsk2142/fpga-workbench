@@ -19,7 +19,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // ==================== P19-A：UART 16× 过采样接收前端（2FF 同步 + 半比特中点确认 + 帧错粘滞） ====================
@@ -149,7 +149,7 @@ assign io_sda = i_sda_drive_low ? 1'b0 : 1'bz;
 - `M29a`/`M29b`：内部模块禁止 `inout` 与 `1'bz`，I2C 三态隔离只在顶层通过 P17 `IOBUF` 完成。
 - `R65`/`V28`：`BAUD_TICK_DIV` 下界守卫与 `$clog2` 退化保护必须同时保留，仿真缩微不得绕过守卫。
 ## 4. 落地与验收
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 0 `serious` 且无 `M13`/`M15`/`M17a`/`M29a`/`M29b`。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template register` 生成十节骨架，迁入片段并按 `V9` 拆分全部寄存器。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁；语义检查确认 0 `serious` 且无 `M13`/`M15`/`M17a`/`M29a`/`M29b`。
 3. 仿真覆盖起始位毛刺、16× 过采样中点采样、停止位帧错粘滞、SPI 4 种 `CPOL/CPHA` 组合与 I2C Clock Stretching 超时。
 4. 上板前按 `fpga-handoff-release` 的 `board-bringup-ila-sop.md` 核查串行引脚与 P17 `IOBUF` 隔离。

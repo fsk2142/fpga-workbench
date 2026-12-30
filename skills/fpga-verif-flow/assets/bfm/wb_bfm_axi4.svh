@@ -1,8 +1,8 @@
 // ============================================================================
-// fsk_bfm_axi4.svh - AXI4 从端 BFM（inline include，兼容 QuestaSim 2024.1）
+// wb_bfm_axi4.svh - AXI4 从端 BFM（inline include，兼容 QuestaSim 2024.1）
 // 支持：可配置 outstanding 深度、SLVERR 注入、随机响应延迟。
 // ============================================================================
-module fsk_bfm_axi4 #(
+module wb_bfm_axi4 #(
     parameter int ADDR_W = 32,
     parameter int DATA_W = 64,
     parameter int ID_W   = 4

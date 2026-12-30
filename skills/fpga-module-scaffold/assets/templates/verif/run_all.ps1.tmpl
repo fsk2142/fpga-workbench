@@ -17,11 +17,11 @@ $buildDir = Join-Path $subRoot 'build\@@MODULE@@\verif'
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 
 $previousTop = $env:RUN_ONE_TOP
-$previousDir = $env:FSK_FPGA_VERIF_DIR
-$previousBuild = $env:FSK_FPGA_VERIF_BUILD
+$previousDir = $env:FPGA_WB_VERIF_DIR
+$previousBuild = $env:FPGA_WB_VERIF_BUILD
 $failed = $false
 $results = @()
-$env:FSK_FPGA_VERIF_DIR = $PSScriptRoot
+$env:FPGA_WB_VERIF_DIR = $PSScriptRoot
 $vecDir = Join-Path $PSScriptRoot 'vectors'
 if (Test-Path -LiteralPath $vecDir -PathType Container) {
     Get-ChildItem -LiteralPath $vecDir -File -Filter '*.txt' | Copy-Item -Destination $buildDir -Force
@@ -30,7 +30,7 @@ try {
     foreach ($bench in $benches) {
         $env:RUN_ONE_TOP = $bench
         $benchBuild = Join-Path $buildDir $bench
-        $env:FSK_FPGA_VERIF_BUILD = $benchBuild
+        $env:FPGA_WB_VERIF_BUILD = $benchBuild
         if (Test-Path -LiteralPath (Join-Path $benchBuild 'work')) {
             Remove-Item -LiteralPath (Join-Path $benchBuild 'work') -Recurse -Force
         }
@@ -43,7 +43,7 @@ try {
         $waveform = Join-Path $benchBuild "$bench.wlf"
         Push-Location $benchBuild
         try {
-            & $simulator -c -l $transcript -wlf $waveform -do 'do [file join $::env(FSK_FPGA_VERIF_DIR) run.do]'
+            & $simulator -c -l $transcript -wlf $waveform -do 'do [file join $::env(FPGA_WB_VERIF_DIR) run.do]'
             $status = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
         } finally {
             Pop-Location
@@ -130,7 +130,7 @@ try {
 }
 finally {
     $env:RUN_ONE_TOP = $previousTop
-    $env:FSK_FPGA_VERIF_DIR = $previousDir
-    $env:FSK_FPGA_VERIF_BUILD = $previousBuild
+    $env:FPGA_WB_VERIF_DIR = $previousDir
+    $env:FPGA_WB_VERIF_BUILD = $previousBuild
 }
 exit [int]$failed

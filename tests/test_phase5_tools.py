@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PLUGIN_ROOT / "skills/fpga-rtl-rules/scripts"
-CLI = SCRIPTS_DIR / "fsk_wb.py"
+CLI = SCRIPTS_DIR / "fpga_wb.py"
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -554,7 +554,7 @@ class WaveSliceTests(unittest.TestCase):
         self.assertEqual(
             default_temp,
             Path(tempfile.gettempdir())
-            / "fsk_wb_wave_slice"
+            / "fpga_wb_wave_slice"
             / f"run_{os.getpid()}",
         )
 

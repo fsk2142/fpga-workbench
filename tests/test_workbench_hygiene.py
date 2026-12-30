@@ -11,7 +11,7 @@ import uuid
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
-CLI = PLUGIN / "scripts/fsk_wb.py"
+CLI = PLUGIN / "scripts/fpga_wb.py"
 HOOK_CONFIG = json.loads((PLUGIN / "hooks.json").read_text(encoding="utf-8"))
 
 
@@ -232,8 +232,8 @@ class WorkbenchHygieneTest(unittest.TestCase):
         art.mkdir(parents=True)
         bad_doc = mod / "spec/BOARD_2026_12_08.md"
         bad_doc.write_text("# bad\n", encoding="utf-8")
-        post_cmd = HOOK_CONFIG["fsk-rtl-post-edit"]["PostToolUse"][0]["hooks"][0]["command"]
-        pre_cmd = HOOK_CONFIG["fsk-rtl-post-edit"]["PreInvocation"][0]["command"]
+        post_cmd = HOOK_CONFIG["fpga-rtl-post-edit"]["PostToolUse"][0]["hooks"][0]["command"]
+        pre_cmd = HOOK_CONFIG["fpga-rtl-post-edit"]["PreInvocation"][0]["command"]
         post_payload = {
             "conversationId": conv,
             "workspacePaths": [str(sub)],
@@ -355,8 +355,8 @@ class WorkbenchHygieneTest(unittest.TestCase):
         conv = str(uuid.uuid4())
         art = self.root / "brain" / conv
         art.mkdir(parents=True)
-        post_cmd = HOOK_CONFIG["fsk-rtl-post-edit"]["PostToolUse"][0]["hooks"][0]["command"]
-        pre_cmd = HOOK_CONFIG["fsk-rtl-post-edit"]["PreInvocation"][0]["command"]
+        post_cmd = HOOK_CONFIG["fpga-rtl-post-edit"]["PostToolUse"][0]["hooks"][0]["command"]
+        pre_cmd = HOOK_CONFIG["fpga-rtl-post-edit"]["PreInvocation"][0]["command"]
         payload = {
             "conversationId": conv,
             "workspacePaths": [str(sub)],
@@ -453,10 +453,10 @@ class WorkbenchHygieneTest(unittest.TestCase):
         board = sub / "demo_top_prj"
 
         verif_tmpl = (mod / "verif/verif.md").read_text(encoding="utf-8")
-        self.assertIn("fsk_wb.py run sim demo_ip", verif_tmpl)
+        self.assertIn("fpga_wb.py run sim demo_ip", verif_tmpl)
         self.assertIn("verif/run_all.ps1", verif_tmpl)
         synth_tmpl = (mod / "synth/synth.md").read_text(encoding="utf-8")
-        self.assertIn("fsk_wb.py run synth demo_ip", synth_tmpl)
+        self.assertIn("fpga_wb.py run synth demo_ip", synth_tmpl)
         self.assertIn("synth/run_synth.ps1", synth_tmpl)
 
         reports = mod / "synth/reports"
@@ -475,7 +475,7 @@ class WorkbenchHygieneTest(unittest.TestCase):
         res_synth = self.run_cli("doc", "update-synth", str(mod))
         self.assertEqual(res_synth.returncode, 0, res_synth.stderr)
         synth_md = (mod / "synth/synth.md").read_text(encoding="utf-8")
-        self.assertIn("python -B <skill>/scripts/fsk_wb.py run synth demo_ip", synth_md)
+        self.assertIn("python -B <skill>/scripts/fpga_wb.py run synth demo_ip", synth_md)
         self.assertIn("synth/run_synth.ps1", synth_md)
 
         rtl = mod / "rtl/demo_ip.sv"
@@ -484,19 +484,19 @@ class WorkbenchHygieneTest(unittest.TestCase):
         os.utime(util_rpt, (old, old))
         res_stale = self.run_cli("doc", "update-synth", str(mod))
         self.assertEqual(res_stale.returncode, 0, res_stale.stderr)
-        self.assertIn("fsk_wb.py run synth demo_ip", res_stale.stderr)
+        self.assertIn("fpga_wb.py run synth demo_ip", res_stale.stderr)
 
         res_verif = self.run_cli("doc", "update-verif", str(mod))
         self.assertEqual(res_verif.returncode, 0, res_verif.stderr)
         verif_md = (mod / "verif/verif.md").read_text(encoding="utf-8")
-        self.assertIn("python -B <skill>/scripts/fsk_wb.py run sim demo_ip", verif_md)
+        self.assertIn("python -B <skill>/scripts/fpga_wb.py run sim demo_ip", verif_md)
         self.assertIn("verif/run_all.ps1", verif_md)
 
         res_impl = self.run_cli("doc", "update-impl", str(board), "--date", "2026-12-30")
         self.assertEqual(res_impl.returncode, 0, res_impl.stderr)
         impl_md = (board / "doc/impl.md").read_text(encoding="utf-8")
-        self.assertIn("python -B <skill>/scripts/fsk_wb.py run board demo_top_prj --step create", impl_md)
-        self.assertIn("python -B <skill>/scripts/fsk_wb.py run board demo_top_prj --step bit", impl_md)
+        self.assertIn("python -B <skill>/scripts/fpga_wb.py run board demo_top_prj --step create", impl_md)
+        self.assertIn("python -B <skill>/scripts/fpga_wb.py run board demo_top_prj --step bit", impl_md)
         self.assertIn("prj/run_vivado.ps1", impl_md)
 
         dev_log = sub / "DEV_LOG.md"

@@ -1,5 +1,5 @@
 {
-  "fsk-rtl-post-edit": {
+  "fpga-rtl-post-edit": {
     "PostToolUse": [
       {
         "matcher": "^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$",

@@ -1,6 +1,6 @@
 ---
 name: fpga-rtl-rules
-description: "写 FPGA RTL、改 Verilog/SystemVerilog、整理 .sv/.v 格式、查代码规范时使用。按 FSK 规则检查静态源码；仿真和 Vivado 时序交给对应技能。"
+description: "写 FPGA RTL、改 Verilog/SystemVerilog、整理 .sv/.v 格式、查代码规范时使用。按 FPGAWorkbench 规则检查静态源码；仿真和 Vivado 时序交给对应技能。"
 ---
 
 # fpga-rtl-rules
@@ -46,17 +46,17 @@ description: "写 FPGA RTL、改 Verilog/SystemVerilog、整理 .sv/.v 格式、
 | `CDC_RDC` | 多时钟域、软硬混合复位、XPM | [cdc_rdc_xpm.md](references/profiles/cdc_rdc_xpm.md)、[p10_atomic_shadow_regs_cdc.md](references/patterns/p10_atomic_shadow_regs_cdc.md)、[p11_multiclock_reset_seq_rdc.md](references/patterns/p11_multiclock_reset_seq_rdc.md) |
 | `SYS_INT` | 板级封装、IPI BD、SSI 多 SLR、Versal | [sys_ipi_ssi_versal.md](references/profiles/sys_ipi_ssi_versal.md)、[p09_src_sync_io_xdc.md](references/patterns/p09_src_sync_io_xdc.md)、[p11_multiclock_reset_seq_rdc.md](references/patterns/p11_multiclock_reset_seq_rdc.md)、[p17_io_debounce_obs.md](references/patterns/p17_io_debounce_obs.md)、[p19_serial_periph_io.md](references/patterns/p19_serial_periph_io.md) |
 
-新建或修改 RTL 文件后，宿主有 Python 3.10 或更新版本时，按[工具说明](references/format-tidy.md)对本次改动文件运行 `core`（75 条 = 20 条硬件红线 + 55 条核心排版/骨架，也可单独 `--profile hw` 快检硬件红线）与 `habits`（26 条编写习惯、命名与标签词表）两项自动门禁（均已接入 `fsk_wb.py doctor`；Antigravity 另接入编辑后自动 hook 且自动将可一键 `tidy` 机修项折叠为单行 `TIDY` 提示，DSH 由技能/手工命令触发）。合理架构例外可在块或连续组上方加 `// WAIVE[RULE_ID]: <具体理由>` 豁免 `habits` 与 8 条有界硬件例外。交付前处理已确认的违规，并记录仍待确认的项目。
+新建或修改 RTL 文件后，宿主有 Python 3.10 或更新版本时，按[工具说明](references/format-tidy.md)对本次改动文件运行 `core`（75 条 = 20 条硬件红线 + 55 条核心排版/骨架，也可单独 `--profile hw` 快检硬件红线）与 `habits`（26 条编写习惯、命名与标签词表）两项自动门禁（均已接入 `fpga_wb.py doctor`；Antigravity 另接入编辑后自动 hook 且自动将可一键 `tidy` 机修项折叠为单行 `TIDY` 提示，DSH 由技能/手工命令触发）。合理架构例外可在块或连续组上方加 `// WAIVE[RULE_ID]: <具体理由>` 豁免 `habits` 与 8 条有界硬件例外。交付前处理已确认的违规，并记录仍待确认的项目。
 
 ```text
-python -B "<skill>/scripts/fsk_wb.py" gate --fix --root "<project>" "<edited-rtl-file>"
-python -B "<skill>/scripts/fsk_wb.py" est-timing "<module-dir>"
-python -B "<skill>/scripts/fsk_wb.py" check --profile hw --json --root "<project>" "<edited-rtl-file>"
-python -B "<skill>/scripts/fsk_wb.py" check --profile core --json --root "<project>" "<edited-rtl-file>"
-python -B "<skill>/scripts/fsk_wb.py" check --profile habits --json --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fpga_wb.py" gate --fix --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fpga_wb.py" est-timing "<module-dir>"
+python -B "<skill>/scripts/fpga_wb.py" check --profile hw --json --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fpga_wb.py" check --profile core --json --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fpga_wb.py" check --profile habits --json --root "<project>" "<edited-rtl-file>"
 ```
 
-路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。仿真与综合分别交由 `fpga-verif-flow` / `fpga-synth-audit` 技能通过 `fsk_wb.py run sim <module>` 与 `fsk_wb.py run synth <module>` 执行（模块内 `verif/run_all.ps1`、`synth/run_synth.ps1` 仅作底层脚本），本 skill 不执行仿真、综合、实现或上板。装好 `pyslang 12.3+` 与 Python 3.11+ 后，可选用 `check --profile semantic`（M01–M29 共 37 条原子规则，支持 `--quick` 跳过 M15/M16/M18–M20/M25 慢速扩展检查、`--rules M01,M15` 规则过滤含父组自动展开与 `--sweep-params` 参数边界扫描）或 `doctor --semantic`，详见[语义检查](references/semantic-checks.md)；默认 core/habits 不依赖 pyslang。
+路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。仿真与综合分别交由 `fpga-verif-flow` / `fpga-synth-audit` 技能通过 `fpga_wb.py run sim <module>` 与 `fpga_wb.py run synth <module>` 执行（模块内 `verif/run_all.ps1`、`synth/run_synth.ps1` 仅作底层脚本），本 skill 不执行仿真、综合、实现或上板。装好 `pyslang 12.3+` 与 Python 3.11+ 后，可选用 `check --profile semantic`（M01–M29 共 37 条原子规则，支持 `--quick` 跳过 M15/M16/M18–M20/M25 慢速扩展检查、`--rules M01,M15` 规则过滤含父组自动展开与 `--sweep-params` 参数边界扫描）或 `doctor --semantic`，详见[语义检查](references/semantic-checks.md)；默认 core/habits 不依赖 pyslang。
 
 检测到本机 OSS CAD Suite 时 `est-timing` 为必跑前置快筛；完整四级流程、退出码、缓存与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](../../rules/workspace-hygiene.md)（快筛 3–12 秒，不能替代 Vivado 综合签核）。
 

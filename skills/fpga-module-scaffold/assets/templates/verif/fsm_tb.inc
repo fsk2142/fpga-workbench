@@ -19,7 +19,7 @@
 
     typedef enum { RESET, START, BUSY, COMPLETE, RETURN_IDLE } scenario_t;
 
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
     covergroup fsm_coverage with function sample(scenario_t scenario);
         option.per_instance = 1;
         case_cp: coverpoint scenario {
@@ -39,7 +39,7 @@
         if ({o_busy, o_done} !== {busy, done})
             $fatal(1, "FSM case %s: expected busy=%b done=%b, got busy=%b done=%b",
                    scenario.name(), busy, done, o_busy, o_done);
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         coverage_data.sample(scenario);
 `endif
     endtask
@@ -65,7 +65,7 @@
         check_state(1, 0, START);
         drive(0, 1, 1); // Reset overrides a pending completion in RUN.
         check_state(0, 0, RESET);
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
         if (coverage_data.get_inst_coverage() != 100.0)
             $fatal(1, "FSM smoke bins incomplete");
 `endif

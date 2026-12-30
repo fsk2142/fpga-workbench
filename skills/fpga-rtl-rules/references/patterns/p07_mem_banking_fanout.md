@@ -20,7 +20,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // 3×3 滑窗核心：2 条无复位 READ_FIRST 行缓存 + 写地址延迟一拍 + 三行同列对齐
@@ -110,8 +110,8 @@ end
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并按 `V9` 隔离复位与无复位寄存器块。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
-3. OOC 综合后执行 `fsk_wb.py doc update-synth`，核对 `run_synth.log` 中 `[Synth 8-6057]` 与 `[Synth 8-7052]` 均为 0。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并按 `V9` 隔离复位与无复位寄存器块。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+3. OOC 综合后执行 `fpga_wb.py doc update-synth`，核对 `run_synth.log` 中 `[Synth 8-6057]` 与 `[Synth 8-7052]` 均为 0。
 4. 检查 `high_fanout.rpt` 与 `control_sets.rpt`，确认高扇出控制树已分支复制且控制集受控。
 5. 仿真覆盖：行边界、帧首尾、随机 `i_pix_en` 停顿与行缓存读写同址时序。

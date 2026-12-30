@@ -18,7 +18,7 @@
 
 ## 2. 最小骨架（片段）
 
-> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
+> 注意：以下为可综合模块体核心片段，不可直接落盘；须先执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成标准十节骨架，迁入时按 `V9` 严格隔离带复位控制寄存器与无复位数据载荷。
 
 ```systemverilog
 // 奇偶收敛/对称舍入 + 显式符号饱和钳位核心
@@ -74,8 +74,8 @@ assign o = q >>> SHIFT;
 
 ## 4. 落地与验收
 
-1. 执行 `fsk_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并寄存算子输出。
-2. 运行 `fsk_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
-3. OOC 综合后执行 `fsk_wb.py doc update-synth`，核对 `run_synth.log` 中 `MREG=1`/`PREG=1`。
+1. 执行 `fpga_wb.py new --kind module --subsystem <subsys> --name <mod> --clock i_clk=<T_ns> --template axis` 生成十节骨架，再迁入本片段并寄存算子输出。
+2. 运行 `fpga_wb.py tidy --apply`，再执行 `core` 与 `habits` 静态门禁。
+3. OOC 综合后执行 `fpga_wb.py doc update-synth`，核对 `run_synth.log` 中 `MREG=1`/`PREG=1`。
 4. 检查 `timing_summary.rpt` 与 `rda_logic_levels.json`，确认舍入级逻辑 ≤4 级且位于独立一拍。
 5. 仿真覆盖：恰为 0.5 的正负数、最大/最小溢出边界与全零输入。

@@ -90,6 +90,10 @@ def skill_digest(root, *, source=False):
 
 
 def manifest_content(digest):
+    return f"fpga-workbench-v1 {digest}\n".encode("ascii")
+
+
+def _legacy_manifest_content(digest):
     return f"fsk-fpga-workbench-v1 {digest}\n".encode("ascii")
 
 
@@ -120,7 +124,7 @@ def skill_state(path, source, source_digest):
     digest = skill_digest(path)
     if marker is None:
         return "local", digest
-    if marker != manifest_content(digest):
+    if marker not in (manifest_content(digest), _legacy_manifest_content(digest)):
         raise ValueError(f"Managed skill has local changes. Move it aside to update it: {path}")
     return "copy", digest
 

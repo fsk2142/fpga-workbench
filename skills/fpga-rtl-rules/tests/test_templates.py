@@ -46,7 +46,7 @@ class TemplateRulesTests(unittest.TestCase):
     def test_templates_have_required_interface_box_above_module(self):
         import subprocess
         import sys
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         for path in RTL_TEMPLATES:
             lines = path.read_text(encoding='utf-8').splitlines()
             net_idx = lines.index('`default_nettype none')
@@ -64,7 +64,7 @@ class TemplateRulesTests(unittest.TestCase):
         import subprocess
         import sys
         from tempfile import TemporaryDirectory
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         base = (ROOT / 'assets/templates/rtl_register_template.sv').read_text(encoding='utf-8')
         iface = (
             '//==================================================================================//\n'
@@ -102,7 +102,7 @@ class TemplateRulesTests(unittest.TestCase):
         import subprocess
         import sys
         from tempfile import TemporaryDirectory
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         for path in RTL_TEMPLATES:
             res = subprocess.run(
                 [sys.executable, '-B', str(cli), 'check', '--profile', 'habits', '--json', '--root', str(ROOT), str(path)],
@@ -140,7 +140,7 @@ class TemplateRulesTests(unittest.TestCase):
         import subprocess
         import sys
         from tempfile import TemporaryDirectory
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         base = (ROOT / 'assets/templates/rtl_register_template.sv').read_text(encoding='utf-8')
         # 1) Block waiver on always_ff + group waiver on 2-line declaration init
         waived_sv = (
@@ -232,7 +232,7 @@ class TemplateRulesTests(unittest.TestCase):
         self.assertEqual(len(CORE_RULES), 75)
         self.assertEqual(len(HABITS_RULES), 26)
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         base = (ROOT / 'assets/templates/rtl_register_template.sv').read_text(encoding='utf-8')
         iface_box = (
             '//==================================================================================//\n'
@@ -365,7 +365,7 @@ class TemplateRulesTests(unittest.TestCase):
         import subprocess
         import sys
         from tempfile import TemporaryDirectory
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         base = (ROOT / 'assets/templates/rtl_register_template.sv').read_text(encoding='utf-8')
         with TemporaryDirectory() as tmp:
             # 1) New // TAG: style passes V10 & V26, primary // WAIVE[V9] works, official tags pass
@@ -507,7 +507,7 @@ class TemplateRulesTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'tools/format_tidy/fpga_rtl_format_cleanup'))
         from fpga_rtl_format_cleanup_layout_r59 import fix as fix_r59
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         header = (
             "// Author : FSK\n"
             "module m (input logic a, input logic b, input logic c, output logic y0, output logic y1, output logic y2, output logic y3);\n"
@@ -571,7 +571,7 @@ class TemplateRulesTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'tools/format_tidy/fpga_rtl_format_cleanup'))
         from fpga_rtl_format_cleanup_layout_r59 import fix as fix_r59
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         header = (
             "// Author : FSK\n"
             "module m (input logic clk, input logic rst_n, input logic a, input logic b, input logic c, "
@@ -687,7 +687,7 @@ class TemplateRulesTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'tools/format_tidy/fpga_rtl_format_cleanup'))
         from fpga_rtl_format_cleanup_layout_r34 import fix as fix_r34
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         header = (
             "// Author : FSK\n"
             "module m (input logic clk, input logic rst_n, input logic [7:0] addr, "
@@ -786,7 +786,7 @@ class TemplateRulesTests(unittest.TestCase):
         import sys
         from tempfile import TemporaryDirectory
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         header = "// Author : FSK\nmodule m (input logic a, input logic b, output logic o_cmd_50_pulse_us, output logic o_rx_err_pulse);\n"
         # 1) max_lhs=24 ("assign o_cmd_50_pulse_us") -> 1 tab stop = col 28, RHS at col 32 (=   rhs) -> PASS
         tab_exact = header + (
@@ -912,7 +912,7 @@ class TemplateRulesTests(unittest.TestCase):
         self.assertNotIn('V5', load_fixers())
         self.assertNotIn('V5', ORDER)
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         # 1) R08 on localparam group (including folded V15 line)
         param_bad = (
             "// Author : FSK\n"
@@ -999,7 +999,7 @@ class TemplateRulesTests(unittest.TestCase):
         import sys
         from tempfile import TemporaryDirectory
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         header = (
             "// Author : FSK\n"
             "module m (input logic i_rst, input logic tx_lite_fill_done_valid, output logic lite_tx_heartbeat_enable);\n"
@@ -1052,7 +1052,7 @@ class TemplateRulesTests(unittest.TestCase):
         import sys
         from tempfile import TemporaryDirectory
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         box_hdr = (
             "//==================================================================================//\n"
             "//    Sequential Logic                                                              //\n"
@@ -1238,7 +1238,7 @@ class TemplateRulesTests(unittest.TestCase):
         import sys
         from tempfile import TemporaryDirectory
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         with TemporaryDirectory() as tmp:
             # 1. R06 same-line attribute check + tidy
             src_r06 = (
@@ -1398,7 +1398,7 @@ class TemplateRulesTests(unittest.TestCase):
         import sys
         from tempfile import TemporaryDirectory
 
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         with TemporaryDirectory() as tmp:
             bad_sv = (
                 "// Author : FSK\n"
@@ -1527,7 +1527,7 @@ class TemplateRulesTests(unittest.TestCase):
         import subprocess
         import sys
         import tempfile
-        cli = ROOT / 'scripts/fsk_wb.py'
+        cli = ROOT / 'scripts/fpga_wb.py'
         with tempfile.TemporaryDirectory() as tmp:
             v33_sv = (
                 "// Author : FSK\n"

@@ -799,8 +799,11 @@ class RunPregateTests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertFalse((sub / "build").exists())
 
-        for index, value in enumerate(("1", "TRUE", "Yes", "on"), start=1):
-            with mock.patch.dict(os.environ, {"FSK_WB_SKIP_EST": value}):
+        for index, (env_name, value) in enumerate(
+            (("FPGA_WB_SKIP_EST", "1"), ("FPGA_WB_SKIP_EST", "TRUE"), ("FSK_WB_SKIP_EST", "Yes"), ("FSK_WB_SKIP_EST", "on")),
+            start=1,
+        ):
+            with mock.patch.dict(os.environ, {env_name: value}):
                 rc_env, out_env = self._run(["run", "sim", mod])
                 self.assertEqual(rc_env, 0, out_env)
             self.assertEqual(self.discover_calls, 0)
@@ -853,7 +856,7 @@ class RunPregateTests(unittest.TestCase):
         self.assertTrue((sub / "build/demo_ip/synth").is_dir())
         self.assertFalse((sub / "build/demo_ip/est_timing_cache.json").exists())
 
-        with mock.patch.dict(os.environ, {"FSK_WB_SKIP_EST": "true"}):
+        with mock.patch.dict(os.environ, {"FPGA_WB_SKIP_EST": "true"}):
             rc_synth_env, out_synth_env = self._run(["run", "synth", mod, "--vivado", "fake-vivado"])
         self.assertEqual(rc_synth_env, 0, out_synth_env)
         self.assertEqual(self.discover_calls, before_calls)

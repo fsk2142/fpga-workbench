@@ -7,7 +7,7 @@
 @@TB_CONNECTIONS@@
     );
 
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
     covergroup domain_coverage with function sample(int phase);
         option.per_instance = 1;
         phase_cp: coverpoint phase {
@@ -26,7 +26,7 @@
         fork
 @@TB_FORK@@
         join
-`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+`ifdef FPGA_WB_SCAFFOLD_COVERAGE
 @@TB_COV_CHECKS@@
 `endif
         test_passed = 1;

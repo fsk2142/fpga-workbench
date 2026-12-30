@@ -17,7 +17,7 @@ globs: "**/rtl/**/*.sv, **/rtl/**/*.v, **/synth/*.xdc"
 7. **综合与仿真语义一致（`V29a`/`V29b`/`V30a`–`V30d`/`V31`/`R09` 已自动检查）**：可综合 RTL 禁 `casex`（`V29a`）与 `full_case`/`parallel_case` 指导注释（`V29b`）、禁 `#delay`（`V30a`）/`===`/`!==`（`V30b`）/`force`/`release`（`V30c`）与非豁免 `initial`（`V30d`）、SV 可综合函数必须显式 `function automatic`（`V31`）、例化禁 `.*` 隐式连接（`R09`）。
 8. **验证反“假通过”底线（`doctor` D4 静态门禁 + 仿真核对）**：验证参考模型源自规格书而非复制 DUT；流控模块必测随机反压、单拍包、极值边界与运行中途热复位；`verif/` 下禁止 UTF-8 BOM、`bins ... = default` 与 `posedge` 同沿阻塞驱动 `=`（`doctor` D4 硬报错 `ERROR`），`run.do` 必须传播非零退出码。
 
-- **预综合快筛红线**：进入仿真/综合前必须按 [workspace-hygiene.md](workspace-hygiene.md) 的四级闭环通过 `fsk_wb.py est-timing <mod>` 快筛（6 项硬阻断与真实 `%Error` 绝不可豁免）；完整退出码、缓存与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](workspace-hygiene.md)。
+- **预综合快筛红线**：进入仿真/综合前必须按 [workspace-hygiene.md](workspace-hygiene.md) 的四级闭环通过 `fpga_wb.py est-timing <mod>` 快筛（6 项硬阻断与真实 `%Error` 绝不可豁免）；完整退出码、缓存与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](workspace-hygiene.md)。
 
 ## 2. 板级调试防污染准则（`V12` 自动检查）
 - 调试观测优先用 `(* mark_debug = "true" *)` + Vivado `Set Up Debug` / `create_debug_core` 创建 ILA，避免在 RTL 源码中直接例化 ILA IP 核。
@@ -27,4 +27,4 @@ globs: "**/rtl/**/*.sv, **/rtl/**/*.v, **/synth/*.xdc"
 ## 3. 监督与最终审核要点
 - **硬件标尺优先原则**：新规则命中存量代码时，必须逐条区分“旧代码真实隐患（保留硬规则并整改旧代码）”“工具默认习惯与团队明文规则冲突（仅屏蔽冲突项）”与“纯正则误判（修正正则或升级 AST）”，**绝不为迁就存量代码放松硬件防错门禁**。
 - **核查 `// WAIVE[...]:` 合理性**：12 条硬件绝对红线（`R16`/`V29a`–`V32a`/`V35a`–`V35c`）已纳入 `core` 且严禁豁免；所有新增或变更的 `habits` 与 8 条有界硬件例外（`R09`/`R18`/`O02`/`V27`/`V28`/`V32b`/`V33`/`V34`）及 `semantic`（`M01`–`M29`）豁免必须逐条核对理由是否真实成立，不得用空泛理由绕过门禁。
-- **核查证据链闭环**：交付前确认 `fsk_wb.py doctor --strict` 零 `ERROR`、QuestaSim 回归 `err_cnt=0`、综合/实现报告与当前 `rtl_sha256` 一致、OOC 左移审计无阻断级 Methodology/DRC 违例（命中即判 `FAIL`）及未解释的硬核流水退化。
+- **核查证据链闭环**：交付前确认 `fpga_wb.py doctor --strict` 零 `ERROR`、QuestaSim 回归 `err_cnt=0`、综合/实现报告与当前 `rtl_sha256` 一致、OOC 左移审计无阻断级 Methodology/DRC 违例（命中即判 `FAIL`）及未解释的硬核流水退化。

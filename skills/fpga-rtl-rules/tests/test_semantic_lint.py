@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT.parents[1]
 SEMANTIC_DIR = ROOT / "tools/semantic_lint"
 SEMANTIC = SEMANTIC_DIR / "semantic_lint.py"
-CLI = PLUGIN / "scripts/fsk_wb.py"
+CLI = PLUGIN / "scripts/fpga_wb.py"
 
 if str(SEMANTIC_DIR) not in sys.path:
     sys.path.insert(0, str(SEMANTIC_DIR))
@@ -1844,9 +1844,13 @@ endmodule
         )
         target = mod / "rtl/hook_case.sv"
         relative = target.relative_to(self.base)
+        with mock.patch.dict(os.environ, {"FPGA_WB_HOOK_SEMANTIC": "0"}, clear=False):
+            self.assertEqual(hook.append_semantic_diagnostics([], self.base, relative, target), [])
         with mock.patch.dict(os.environ, {"FSK_WB_HOOK_SEMANTIC": "0"}, clear=False):
+            os.environ.pop("FPGA_WB_HOOK_SEMANTIC", None)
             self.assertEqual(hook.append_semantic_diagnostics([], self.base, relative, target), [])
         with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FPGA_WB_HOOK_SEMANTIC", None)
             os.environ.pop("FSK_WB_HOOK_SEMANTIC", None)
             diagnostics = hook.append_semantic_diagnostics([], self.base, relative, target)
             self.assertTrue(any(item["rule"] == "M01" for item in diagnostics), diagnostics)
@@ -1855,7 +1859,7 @@ endmodule
                 self.assertLessEqual(len(item["reason"]), 360)
                 self.assertEqual(item["path"], relative.as_posix())
         # unavailable/exit 3 is fail-open
-        with mock.patch.dict(os.environ, {"FSK_WB_HOOK_SEMANTIC": "1"}, clear=False):
+        with mock.patch.dict(os.environ, {"FPGA_WB_HOOK_SEMANTIC": "1"}, clear=False):
             with mock.patch.object(hook.subprocess, "run") as run_mock:
                 run_mock.return_value = mock.Mock(returncode=3, stdout="{}", stderr="")
                 self.assertEqual(hook.append_semantic_diagnostics([], self.base, relative, target), [])
