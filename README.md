@@ -74,6 +74,6 @@ python -B scripts/fpga_wb.py status "C:\Work\demo" --json
 - **定位**：面向自有 RTL 的工程规范与静态/流程门禁工作台（145 条静态规则（CORE 75 = 20 硬件红线 + 55 核心排版，HABITS 26，FULL 44）+ 37 条可选 `pyslang` 语义规则 + D1–D8 工程与证据链巡检），用于把硬件陷阱、排版、命名、骨架与证据新鲜度问题左移拦截。
 - **适用边界**：静态与语义检查不能替代 QuestaSim 功能/覆盖仿真、Vivado 综合/实现、静态时序分析（STA）、形式验证或上板实测；涉及跨模块业务语义、协议契约或时序签核时，仍须以独立验证与 EDA 工具报告为准。
 
-`status` 只读扫描模块标记、RTL 数量、已声明的时钟和现有验证或综合证据。缺少时钟元数据时，时钟域仍标为 `unknown`，另统计 `synth/*.xdc` 中行首的 `create_clock` 声明。JSON 的 `xdc_primary_clocks` 包含总条数和逐文件来源，同名声明在不同 XDC 中各计一次。该摘要不执行 Tcl，也不统计 `create_generated_clock`。CDC 脚本是否存在单独显示。证据文件早于最新 RTL 时标为可能过期。用 `--check` 即时跑只读 `core` 与 `habits` 检查，或用 `--core-report` 读取同工程根的现有报告。后者核对检查器版本、规则集和模块自有源码摘要。
+`status` 只读扫描模块标记、RTL 数量、已声明的时钟和现有验证或综合证据。缺少时钟元数据时，时钟域仍标为 `unknown`，另统计 `synth/*.xdc` 中行首的 `create_clock` 声明。JSON 的 `xdc_primary_clocks` 包含总条数和逐文件来源，同名声明在不同 XDC 中各计一次。该摘要不执行 Tcl，也不统计 `create_generated_clock`。CDC 脚本是否存在单独显示。证据新鲜度按三态判定：`verif.md`/`synth.md` 记录的 `rtl_sha256` 匹配当前 RTL 时判 `evidence_present`、明确不匹配时覆盖 `mtime` 直接判 `possibly_stale`、未记录哈希的历史文档回退按产物 `mtime` 与最新 RTL 比对（`doctor` D6 对缺少 `rtl_sha256` 的非“未运行”报告发 `INFO` 提示，不阻断 `--strict`）。用 `--check` 即时跑只读 `core` 与 `habits` 检查，或用 `--core-report` 读取同工程根的现有报告。后者核对检查器版本、规则集和模块自有源码摘要。
 
 [Antigravity 插件格式](https://antigravity.google/docs/build-plugins/) · [生命周期钩子](https://antigravity.google/docs/hooks/)

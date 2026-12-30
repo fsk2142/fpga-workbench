@@ -41,17 +41,34 @@ def walk(root, excluded):
         yield folder, sorted(names)
 
 
-def _has_matching_sha256(module, files):
+def _sha256_match_state(module, files):
     expected = compute_rtl_sha256(module / "rtl", short=True)
     if expected == "0" * 12:
-        return False
+        return "absent"
+    saw_hash = False
     for rel in files:
         p = module / rel
         if p.is_file():
-            m = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", p.read_text(encoding="utf-8-sig", errors="replace"))
-            if m and m.group(1)[:12].lower() == expected.lower():
-                return True
-    return False
+            m = re.search(
+                r"rtl_sha256:\s*([0-9a-fA-F]{12,64})",
+                p.read_text(encoding="utf-8-sig", errors="replace"),
+            )
+            if m:
+                saw_hash = True
+                if m.group(1)[:12].lower() == expected.lower():
+                    return "match"
+    return "mismatch" if saw_hash else "absent"
+
+
+def _has_matching_sha256(module, files):
+    return _sha256_match_state(module, files) == "match"
+
+
+def _doc_is_not_run(contents: str) -> bool:
+    return (
+        bool(re.search(r"\*\*(?:总结论|结论)\*\*：\s*未运行\b", contents))
+        or contents.strip().rstrip("。.") == "未运行"
+    )
 
 
 def evidence(module, directory, document, extensions, latest_rtl):
@@ -63,11 +80,7 @@ def evidence(module, directory, document, extensions, latest_rtl):
     if doc.is_file() and not linked(doc):
         result["path"] = f"{directory}/{document}"
         contents = doc.read_text(encoding="utf-8-sig", errors="replace")
-        is_not_run = (
-            bool(re.search(r"\*\*结论\*\*：\s*未运行\b", contents))
-            or contents.strip().rstrip("。.") == "未运行"
-        )
-        result["status"] = "not_run" if is_not_run else "documented"
+        result["status"] = "not_run" if _doc_is_not_run(contents) else "documented"
     candidates = [folder]
     reports = folder / "reports"
     if reports.is_dir() and not linked(reports):
@@ -78,11 +91,17 @@ def evidence(module, directory, document, extensions, latest_rtl):
     )
     if artifacts:
         result["artifacts"] = [p.relative_to(module).as_posix() for p in artifacts]
-        if _has_matching_sha256(module, (f"{directory}/{document}",)):
+        sha_state = _sha256_match_state(module, (f"{directory}/{document}",))
+        if sha_state == "match":
             result["status"] = "evidence_present"
+        elif sha_state == "mismatch":
+            result["status"] = "possibly_stale"
         else:
-            result["status"] = ("possibly_stale" if max(p.stat().st_mtime_ns for p in artifacts) < latest_rtl
-                                else "evidence_present")
+            result["status"] = (
+                "possibly_stale"
+                if max(p.stat().st_mtime_ns for p in artifacts) < latest_rtl
+                else "evidence_present"
+            )
     return result
 
 

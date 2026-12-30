@@ -3681,6 +3681,130 @@ endmodule
         self.assertEqual(rc_sub, 1, rep_sub)
         self.assertTrue(self.find_rule(rep_sub, "M08"), rep_sub["findings"])
 
+    def test_v043_concat_struct_lhs_range_m10_and_cli_rules_all_override(self):
+        # 1) Concatenation and struct member LHS must not crash AstRuleRunner (ConversionExpression AttributeError)
+        mod_concat = self.make_module(
+            "v043_concat_struct",
+            """module top(input logic i_clk, input logic i_a, input logic i_b, output logic o_c, output logic o_d, output logic o_s);
+    typedef struct packed { logic a; logic b; } pair_t;
+    pair_t s_r;
+    always_ff @(posedge i_clk) begin
+        {o_c, o_d} <= {i_a, i_b};
+        s_r.a      <= i_a;
+        s_r.b      <= i_b;
+    end
+    assign o_s = s_r.a ^ s_r.b;
+endmodule
+""",
+            manifest_extra={"clocks": {"i_clk": 5.0}},
+        )
+        rc_c, rep_c = run_semantic(self.base, mod_concat)
+        self.assertEqual(rc_c, 0, rep_c)
+        self.assertEqual(rep_c.get("status"), "pass", rep_c)
+        self.assertFalse(rep_c.get("unresolved"), rep_c)
+
+        # 2) Non-overlapping RangeSelect combinational assembly must NOT trigger false M10 loop,
+        #    while a true whole-signal combinational loop MUST still trigger M10.
+        mod_range_ok = self.make_module(
+            "v043_range_comb_ok",
+            """module top(input logic [3:0] i_a, output logic [7:0] o_y);
+    assign o_y[3:0] = i_a;
+    assign o_y[7:4] = o_y[3:0] ^ 4'hF;
+endmodule
+""",
+        )
+        rc_rok, rep_rok = run_semantic(self.base, mod_range_ok, "--rules", "M10")
+        self.assertEqual(rc_rok, 0, rep_rok)
+        self.assertFalse(self.find_rule(rep_rok, "M10"), rep_rok["findings"])
+
+        mod_loop_bad = self.make_module(
+            "v043_comb_loop_bad",
+            """module top(input logic [3:0] i_a, output logic [3:0] o_y);
+    assign o_y = o_y ^ i_a;
+endmodule
+""",
+        )
+        rc_lbad, rep_lbad = run_semantic(self.base, mod_loop_bad, "--rules", "M10")
+        self.assertEqual(rc_lbad, 1, rep_lbad)
+        self.assertTrue(self.find_rule(rep_lbad, "M10"), rep_lbad["findings"])
+
+        # Overlapping RangeSelect self-feedback and whole-signal range-read loop MUST still trigger M10
+        mod_overlap_bad = self.make_module(
+            "v043_range_overlap_bad",
+            """module top(input logic [3:0] i_a, output logic [7:0] o_y);
+    assign o_y[7:0] = o_y[3:0] + {4'd0, i_a};
+endmodule
+""",
+        )
+        rc_ov, rep_ov = run_semantic(self.base, mod_overlap_bad, "--rules", "M10")
+        self.assertEqual(rc_ov, 1, rep_ov)
+        self.assertTrue(self.find_rule(rep_ov, "M10"), rep_ov["findings"])
+
+        mod_whole_rng_bad = self.make_module(
+            "v043_whole_range_bad",
+            """module top(output logic [7:0] o_y);
+    assign o_y = {o_y[7:4], o_y[3:0]};
+endmodule
+""",
+        )
+        rc_wr, rep_wr = run_semantic(self.base, mod_whole_rng_bad, "--rules", "M10")
+        self.assertEqual(rc_wr, 1, rep_wr)
+        self.assertTrue(self.find_rule(rep_wr, "M10"), rep_wr["findings"])
+
+        # Cross-assignment mutual disjoint slice loop MUST trigger M10,
+        # while a legitimate multi-stage slice cascade must NOT.
+        mod_mutual_bad = self.make_module(
+            "v043_mutual_slice_loop",
+            """module top(output logic [7:0] o_y);
+    assign o_y[3:0] = o_y[7:4];
+    assign o_y[7:4] = o_y[3:0];
+endmodule
+""",
+        )
+        rc_mb, rep_mb = run_semantic(self.base, mod_mutual_bad, "--rules", "M10")
+        self.assertEqual(rc_mb, 1, rep_mb)
+        self.assertTrue(self.find_rule(rep_mb, "M10"), rep_mb["findings"])
+
+        mod_cascade_ok = self.make_module(
+            "v043_slice_cascade_ok",
+            """module top(input logic [3:0] i_a, output logic [11:0] o_y);
+    assign o_y[3:0]  = i_a;
+    assign o_y[7:4]  = o_y[3:0] ^ 4'h5;
+    assign o_y[11:8] = o_y[7:4] ^ 4'hA;
+endmodule
+""",
+        )
+        rc_co, rep_co = run_semantic(self.base, mod_cascade_ok, "--rules", "M10")
+        self.assertEqual(rc_co, 0, rep_co)
+        self.assertFalse(self.find_rule(rep_co, "M10"), rep_co["findings"])
+
+        # 3) Explicit CLI --rules ALL / '*' must override manifest.semantic.rules=["M01"],
+        #    while empty --rules "" falls back to manifest.
+        mod_all = self.make_module(
+            "v043_cli_all",
+            """module top(input logic i_clk, input logic i_rst_n, input logic [15:0] i_a, input logic [15:0] i_b, output logic [31:0] o_p);
+    always_ff @(posedge i_clk or negedge i_rst_n) begin
+        if (!i_rst_n) o_p <= '0;
+        else          o_p <= i_a * i_b;
+    end
+endmodule
+""",
+            part="xcku5p-ffvb676-2-i",
+            manifest_extra={"clocks": {"i_clk": 5.0}, "semantic": {"rules": ["M01"]}},
+        )
+        rc_def, rep_def = run_semantic(self.base, mod_all)
+        self.assertEqual(rc_def, 0, rep_def)
+        self.assertFalse(self.find_rule(rep_def, "M08"), rep_def["findings"])
+
+        rc_empty, rep_empty = run_semantic(self.base, mod_all, "--rules", "")
+        self.assertEqual(rc_empty, 0, rep_empty)
+        self.assertFalse(self.find_rule(rep_empty, "M08"), rep_empty["findings"])
+
+        for flag in ("ALL", "*"):
+            rc_all, rep_all = run_semantic(self.base, mod_all, "--rules", flag)
+            self.assertEqual(rc_all, 1, rep_all)
+            self.assertTrue(self.find_rule(rep_all, "M08"), (flag, rep_all["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

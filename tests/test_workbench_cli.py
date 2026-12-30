@@ -161,7 +161,7 @@ class WorkbenchCliTest(unittest.TestCase):
         self.assertEqual(primary.returncode, 0, primary.stderr)
         self.assertEqual(legacy.returncode, 0, legacy.stderr)
         self.assertEqual(primary.stdout, legacy.stdout)
-        self.assertIn("fpga_wb 0.4.2", primary.stdout)
+        self.assertIn("fpga_wb 0.4.3", primary.stdout)
 
 
 if __name__ == "__main__":

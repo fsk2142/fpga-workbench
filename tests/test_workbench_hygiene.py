@@ -921,6 +921,107 @@ class WorkbenchHygieneTest(unittest.TestCase):
         )
         self.assertEqual(res_ooc["timing"]["logic_levels"], 12)
 
+    def test_v043_path_slicer_budget_status_tristate_and_d6_info(self):
+        scripts_dir = str(PLUGIN / "skills/fpga-rtl-rules/scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import workbench_path_slicer
+        import workbench_status
+
+        # 1) path_slicer: strict <= max_tokens invariant across tight and ultra-tiny budgets,
+        #    and snippet micro-trimming avoids unnecessarily popping the last slice on 1-5 token bump.
+        slicer_dir = self.root / "v043_slicer"
+        slicer_dir.mkdir(parents=True, exist_ok=True)
+        rtl_file = slicer_dir / "crit_mod.sv"
+        rtl_lines = [f"    assign sig_{i} = in_{i} ^ 32'hA5A5_5A5A; // line {i}" for i in range(1, 25)]
+        rtl_file.write_text("\n".join(rtl_lines) + "\n", encoding="utf-8")
+        tsv = slicer_dir / "crit_paths.tsv"
+        tsv.write_text(
+            "FILE_NAME\tLINE_NUMBER\tSLACK\tLOGIC_LEVELS\tLOGIC_PCT\n"
+            f"{rtl_file.name}\t10\t-0.300\t12\t75.0\n",
+            encoding="utf-8",
+        )
+        base_payload = workbench_path_slicer.build_crit_slice(tsv, part="xcku5p-ffvb676-2-i", max_tokens=600)
+        base_tokens = workbench_path_slicer.estimate_tokens(
+            json.dumps(base_payload, ensure_ascii=False, separators=(",", ":"))
+        )
+        self.assertEqual(base_payload["estimated_tokens"], base_tokens)
+        # Tight budget just 3 tokens below base_tokens should trim snippet/window rather than pop the slice
+        tight_payload = workbench_path_slicer.build_crit_slice(
+            tsv, part="xcku5p-ffvb676-2-i", max_tokens=max(80, base_tokens - 3)
+        )
+        tight_text = json.dumps(tight_payload, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(workbench_path_slicer.estimate_tokens(tight_text), max(80, base_tokens - 3))
+        self.assertTrue(tight_payload["slices"], tight_payload)
+        self.assertEqual(tight_payload["estimated_tokens"], workbench_path_slicer.estimate_tokens(tight_text))
+        # Ultra-tiny budget (10 tokens = MIN_MAX_TOKENS) strictly satisfies <= 10 and keeps estimated_tokens,
+        # while < 10 raises ValueError consistently across build_crit_slice and dump_crit_slice.
+        tiny_payload = workbench_path_slicer.build_crit_slice(tsv, part="xcku5p-ffvb676-2-i", max_tokens=10)
+        tiny_text = json.dumps(tiny_payload, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(workbench_path_slicer.estimate_tokens(tiny_text), 10)
+        self.assertEqual(tiny_payload["estimated_tokens"], workbench_path_slicer.estimate_tokens(tiny_text))
+        with self.assertRaises(ValueError):
+            workbench_path_slicer.build_crit_slice(tsv, part="xcku5p-ffvb676-2-i", max_tokens=9)
+        with self.assertRaises(ValueError):
+            workbench_path_slicer.dump_crit_slice(tiny_payload, None, max_tokens=9)
+        # dump_crit_slice on mutated payload (2-digit -> 3-digit estimated_tokens jump) must strictly fit <= max_tokens
+        mutated = workbench_path_slicer.build_crit_slice(tsv, part="xc7a", max_tokens=50)
+        src_slice = dict(base_payload["slices"][0])
+        mutated["slices"] = [dict(src_slice), dict(src_slice)]
+        mutated_tok = workbench_path_slicer.estimate_tokens(
+            json.dumps(mutated, ensure_ascii=False, separators=(",", ":"))
+        )
+        for budget in (max(120, mutated_tok - 1), max(120, mutated_tok - 5), 190):
+            dumped = workbench_path_slicer.dump_crit_slice(mutated, None, max_tokens=budget)
+            dumped_obj = json.loads(dumped)
+            dumped_tok = workbench_path_slicer.estimate_tokens(dumped)
+            self.assertLessEqual(dumped_tok, budget)
+            self.assertEqual(dumped_obj["estimated_tokens"], dumped_tok)
+
+        # 2) status evidence() tri-state: explicit mismatched rtl_sha256 overrides newer artifact mtime
+        sub = self.root / "v043_status_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli("new", "--kind", "module", "--subsystem", str(sub), "--name", "m_tri", "--clock", "i_clk=8").returncode,
+            0,
+        )
+        mdir = sub / "m_tri"
+        (mdir / "rtl/m_tri.sv").write_text("module m_tri(input logic i_clk, output logic o_y); assign o_y = 1'b0; endmodule\n", encoding="utf-8")
+        # Write mismatched rtl_sha256 in verif.md AND create a newer artifact (simulating git checkout mtime)
+        (mdir / "verif/verif.md").write_text("# Verif\n- **结论**：PASS\n- rtl_sha256: 000000000000\n", encoding="utf-8")
+        sim_log = mdir / "verif/sim.log"
+        sim_log.write_text("PASS\n", encoding="utf-8")
+        rtl_ns = (mdir / "rtl/m_tri.sv").stat().st_mtime_ns
+        os.utime(sim_log, ns=(rtl_ns + 5_000_000_000, rtl_ns + 5_000_000_000))
+        # Legacy synth.md WITHOUT rtl_sha256 and newer artifact stays evidence_present (absent -> mtime)
+        (mdir / "synth/synth.md").write_text("# Synth\n- **结论**：PASS\n", encoding="utf-8")
+        synth_rpt = mdir / "synth/timing.rpt"
+        synth_rpt.write_text("WNS 1.0\n", encoding="utf-8")
+        os.utime(synth_rpt, ns=(rtl_ns + 5_000_000_000, rtl_ns + 5_000_000_000))
+
+        st = workbench_status.collect(sub)
+        m_st = [m for m in st["modules"] if m["path"] == "m_tri"][0]
+        self.assertEqual(m_st["verification"]["status"], "possibly_stale")
+        self.assertEqual(m_st["synthesis"]["status"], "evidence_present")
+
+        # 3) doctor D6: non-not-run synth.md without rtl_sha256 emits INFO (non-blocking),
+        #    while plain "未运行。" verif.md does NOT emit D6 INFO.
+        doc_res = self.run_cli("doctor", str(mdir), "--skip-core", "--json")
+        doc_data = json.loads(doc_res.stdout)
+        d6_info = [
+            i for i in doc_data["issues"]
+            if i["code"] == "D6" and i["severity"] == "INFO" and "synth/synth.md" in i["path"]
+        ]
+        self.assertTrue(d6_info, doc_data["issues"])
+        (mdir / "verif/verif.md").write_text("未运行。\n", encoding="utf-8")
+        doc_res2 = self.run_cli("doctor", str(mdir), "--skip-core", "--json")
+        doc_data2 = json.loads(doc_res2.stdout)
+        d6_verif_info = [
+            i for i in doc_data2["issues"]
+            if i["code"] == "D6" and "verif/verif.md" in i["path"]
+        ]
+        self.assertFalse(d6_verif_info, doc_data2["issues"])
+
 
 if __name__ == "__main__":
     unittest.main()

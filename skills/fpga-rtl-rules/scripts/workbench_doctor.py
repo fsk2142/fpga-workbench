@@ -1336,10 +1336,18 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
         if not doc_file.is_file():
             continue
         doc_txt = doc_file.read_text(encoding="utf-8-sig", errors="replace")
-        is_not_run = bool(re.search(r"\*\*结论\*\*：\s*未运行\b", doc_txt))
+        is_not_run = _doc_is_not_run(doc_txt)
         if expected_hash is not None and not is_not_run:
             m_doc_hash = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", doc_txt)
-            if m_doc_hash and m_doc_hash.group(1)[:12].lower() != expected_hash.lower():
+            if not m_doc_hash:
+                _add_issue(
+                    issues,
+                    "D6",
+                    "INFO",
+                    _join_rel(rel_mod, rel_doc_sub),
+                    f"{rel_doc_sub} 未记录 rtl_sha256 哈希，无法自动校验是否相对当前 RTL 过期。",
+                )
+            elif m_doc_hash.group(1)[:12].lower() != expected_hash.lower():
                 _add_issue(
                     issues,
                     "D6",
@@ -1357,6 +1365,13 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                     _join_rel(rel_mod, rel_doc_sub),
                     f"依赖包/上游模块 RTL 已变更（当前 deps_sha256 {expected_deps_hash} != 记录 {m_deps.group(1)[:12]}），建议重跑验证/综合刷新证据。",
                 )
+
+
+def _doc_is_not_run(text: str) -> bool:
+    return (
+        bool(re.search(r"\*\*(?:总结论|结论)\*\*：\s*未运行\b", text))
+        or text.strip().rstrip("。.") == "未运行"
+    )
 
 
 def _check_board_prj(board_dir: Path, root: Path, issues, rtl_index: dict):
@@ -1440,7 +1455,7 @@ def _check_board_prj(board_dir: Path, root: Path, issues, rtl_index: dict):
             if not doc_path.is_file():
                 continue
             doc_text = doc_path.read_text(encoding="utf-8-sig", errors="replace")
-            if re.search(r"\*\*结论\*\*：\s*未运行\b", doc_text):
+            if _doc_is_not_run(doc_text):
                 continue
             m_hash = re.search(r"rtl_sha256:\s*([0-9a-fA-F]{12,64})", doc_text)
             if not m_hash:

@@ -271,15 +271,6 @@ def _resolve_closure_rules(closure):
     return None
 
 
-def _resolve_rules_filter(args, closures):
-    raw = getattr(args, "rules", None)
-    if raw is not None:
-        return _parse_rules_filter(raw)
-    if closures and len(closures) == 1:
-        return _resolve_closure_rules(closures[0])
-    return None
-
-
 def check_pyslang_availability() -> dict:
     """Indirection so unit tests can mock availability cleanly."""
     return slang_driver.check_pyslang_availability()
@@ -558,9 +549,15 @@ def _build_report(closures, args, root: Path, simulate_unavailable=False) -> dic
     unavailable_reason = None
     seen_findings = set()
     try:
-        cli_rules = _parse_rules_filter(getattr(args, "rules", None))
+        raw_cli_rules = getattr(args, "rules", None)
+        cli_rules_provided = (
+            isinstance(raw_cli_rules, str) and bool(raw_cli_rules.strip().strip(","))
+        ) or (
+            isinstance(raw_cli_rules, (list, tuple, set)) and any(str(x).strip() for x in raw_cli_rules)
+        )
+        cli_rules = _parse_rules_filter(raw_cli_rules) if cli_rules_provided else None
         per_closure_rules = [
-            cli_rules if cli_rules is not None else _resolve_closure_rules(closure)
+            cli_rules if cli_rules_provided else _resolve_closure_rules(closure)
             for closure in closures
         ]
     except ValueError as exc:

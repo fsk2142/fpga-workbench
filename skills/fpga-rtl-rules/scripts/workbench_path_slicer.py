@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - script mode
 
 
 MAX_TOKENS = 600
+MIN_MAX_TOKENS = 10
 WINDOW_RADIUS = 4
 TOKENS_PER_CHAR = 3.5
 
@@ -310,6 +311,47 @@ def _json_text(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _sync_tokens(obj: dict) -> str:
+    """Iteratively synchronize estimated_tokens with serialized JSON size to a fixed point."""
+    if "estimated_tokens" not in obj:
+        return _json_text(obj)
+    text = _json_text(obj)
+    for _ in range(8):
+        tok = estimate_tokens(text)
+        if obj.get("estimated_tokens") == tok:
+            return text
+        obj["estimated_tokens"] = tok
+        text = _json_text(obj)
+    return text
+
+
+def _finalize_budget(payload: dict, max_tokens: int) -> str:
+    """Ensure payload strictly fits <= max_tokens with self-consistent estimated_tokens."""
+    if max_tokens < MIN_MAX_TOKENS:
+        raise ValueError(f"max_tokens 至少为 {MIN_MAX_TOKENS}")
+    text = _sync_tokens(payload)
+    if estimate_tokens(text) > max_tokens:
+        _serialize(payload, max_tokens)
+        text = _sync_tokens(payload)
+    while estimate_tokens(text) > max_tokens:
+        if payload.get("slices"):
+            payload["slices"].pop()
+            _serialize(payload, max_tokens)
+            text = _sync_tokens(payload)
+        elif payload.get("high_fanout"):
+            payload["high_fanout"].pop()
+            text = _sync_tokens(payload)
+        else:
+            break
+    if estimate_tokens(text) > max_tokens:
+        # Keep part and estimated_tokens intact; shed optional metadata keys first.
+        for opt_key in ("token_budget", "high_fanout", "total_paths", "part"):
+            if opt_key in payload and estimate_tokens(text) > max_tokens:
+                payload.pop(opt_key, None)
+                text = _sync_tokens(payload)
+    return text
+
+
 def _serialize(payload: dict, max_tokens: int) -> str:
     """Last-resort snippet-only trimming after structural progressive trimming is exhausted.
 
@@ -320,13 +362,13 @@ def _serialize(payload: dict, max_tokens: int) -> str:
         candidates = []
         for idx, item in enumerate(payload.get("slices") or []):
             snip = item.get("snippet") if isinstance(item, dict) else None
-            if isinstance(snip, str) and len(snip) > 16:
+            if isinstance(snip, str) and len(snip) > 0:
                 candidates.append((len(snip), idx))
         if not candidates:
             break
         _, best_idx = max(candidates, key=lambda x: x[0])
         snip = payload["slices"][best_idx]["snippet"]
-        payload["slices"][best_idx]["snippet"] = snip[: max(8, len(snip) - 16)]
+        payload["slices"][best_idx]["snippet"] = snip[: max(0, len(snip) - 4)]
         text = _json_text(payload)
     return text
 
@@ -340,6 +382,8 @@ def build_crit_slice(
     max_tokens: int = MAX_TOKENS,
 ) -> dict:
     """Build a token-bounded critical path slice dictionary."""
+    if max_tokens < MIN_MAX_TOKENS:
+        raise ValueError(f"max_tokens 至少为 {MIN_MAX_TOKENS}")
     crit_path = Path(crit_paths)
     rows = _read_crit_rows(crit_path)
     high_info = None
@@ -444,6 +488,7 @@ def build_crit_slice(
             "total_paths": len(entries),
             "slices": slices_payload,
             "high_fanout": hf_payload,
+            "estimated_tokens": 0,
         }
 
     # Progressive structural trimming using read-only JSON token estimation so
@@ -480,20 +525,7 @@ def build_crit_slice(
         while payload["slices"] and estimate_tokens(text) > max_tokens:
             payload["slices"].pop()
             text = _serialize(payload, max_tokens)
-    payload["estimated_tokens"] = estimate_tokens(text)
-    # Re-serialize with token estimate included; trimming above keeps enough headroom.
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    while estimate_tokens(text) > max_tokens:
-        if payload["slices"]:
-            payload["slices"].pop()
-        elif payload["high_fanout"]:
-            payload["high_fanout"].pop()
-        else:
-            break
-        payload["estimated_tokens"] = estimate_tokens(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        )
-        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    _finalize_budget(payload, max_tokens)
     return payload
 
 
@@ -503,13 +535,8 @@ def slice_critical_paths(crit_paths, high_fanout=None, **kwargs) -> dict:
 
 
 def dump_crit_slice(payload: dict, output: Path | None = None, max_tokens: int = MAX_TOKENS) -> str:
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if estimate_tokens(text) > max_tokens:
-        # Defensive re-trim if caller mutated payload before dumping.
-        payload = dict(payload)
-        while estimate_tokens(text) > max_tokens and payload.get("slices"):
-            payload["slices"] = list(payload["slices"])[:-1]
-            text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    work = json.loads(_json_text(payload))
+    text = _finalize_budget(work, max_tokens)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(text + "\n", encoding="utf-8", newline="\n")
@@ -527,6 +554,8 @@ def main(argv=None) -> int:
     parser.add_argument("-o", "--output", type=Path, default=None)
     parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     args = parser.parse_args(argv)
+    if args.max_tokens < MIN_MAX_TOKENS:
+        parser.error(f"--max-tokens 至少为 {MIN_MAX_TOKENS}")
     crit_input = args.input or args.crit_paths
     if crit_input is None and args.reports_dir is not None:
         crit_input = args.reports_dir / "crit_paths.tsv"

@@ -252,23 +252,97 @@ class AstRuleRunner:
                     reads.append((sym, node))
         return reads
 
+    def _const_slice_interval(self, node):
+        A = self.AST
+        if isinstance(node, A.ElementSelectExpression):
+            idx = self._constant_int_of(getattr(node, "selector", None))
+            return (idx, idx) if idx is not None else None
+        if isinstance(node, A.RangeSelectExpression):
+            lv = self._constant_int_of(getattr(node, "left", None))
+            rv = self._constant_int_of(getattr(node, "right", None))
+            if lv is None or rv is None:
+                return None
+            sk = str(getattr(node, "selectionKind", ""))
+            if "IndexedUp" in sk:
+                return (lv, lv + rv - 1) if rv > 0 else None
+            if "IndexedDown" in sk:
+                return (lv - rv + 1, lv) if rv > 0 else None
+            return (min(lv, rv), max(lv, rv))
+        return None
+
+    def _lhs_write_intervals(self, expr):
+        """Map LHS symbol_key -> list[(lo, hi)] of constant bit ranges, or None for whole/dynamic write."""
+        if expr is None:
+            return {}
+        A = self.AST
+        MemberAccess = getattr(self.pyslang.ast, "MemberAccessExpression", None)
+        ConversionExpr = getattr(self.pyslang.ast, "ConversionExpression", None)
+        out = {}
+
+        def mark_whole(sym):
+            if sym is None or not self._is_value_symbol(sym):
+                return
+            out[self._symbol_key(sym)] = None
+
+        def mark_interval(sym, interval):
+            if sym is None or not self._is_value_symbol(sym):
+                return
+            key = self._symbol_key(sym)
+            if interval is None:
+                out[key] = None
+            elif key in out:
+                if out[key] is not None:
+                    out[key].append(interval)
+            else:
+                out[key] = [interval]
+
+        def walk(node):
+            if node is None:
+                return
+            if isinstance(node, A.NamedValueExpression):
+                mark_whole(getattr(node, "symbol", None))
+            elif isinstance(node, (A.ElementSelectExpression, A.RangeSelectExpression)):
+                base = getattr(node, "value", None)
+                if isinstance(base, A.NamedValueExpression):
+                    mark_interval(getattr(base, "symbol", None), self._const_slice_interval(node))
+                else:
+                    walk(base)
+            elif ConversionExpr is not None and isinstance(node, ConversionExpr):
+                walk(getattr(node, "operand", None))
+            elif isinstance(node, A.ConcatenationExpression):
+                for operand in getattr(node, "operands", []) or []:
+                    walk(operand)
+            elif MemberAccess is not None and isinstance(node, MemberAccess):
+                walk(getattr(node, "value", None))
+
+        walk(expr)
+        return out
+
     def _reads_with_slice(self, expr):
         if expr is None:
             return []
         A = self.AST
         nodes = self._block_nodes(expr)
-        sliced_starts = set()
+        slice_meta = {}
         for node in nodes:
             if isinstance(node, A.ElementSelectExpression):
                 base = getattr(node, "value", None)
-                if base is None:
-                    continue
-                for sub in self._block_nodes(base):
-                    if isinstance(sub, A.NamedValueExpression):
-                        sr = getattr(sub, "sourceRange", None)
+                if isinstance(base, A.NamedValueExpression):
+                    sr = getattr(base, "sourceRange", None)
+                    if sr is not None:
+                        st = sr.start
+                        pos = (getattr(st, "buffer", None), getattr(st, "offset", None))
+                        slice_meta[pos] = ("elem", self._const_slice_interval(node))
+            elif isinstance(node, A.RangeSelectExpression):
+                base = getattr(node, "value", None)
+                if isinstance(base, A.NamedValueExpression):
+                    iv = self._const_slice_interval(node)
+                    if iv is not None:
+                        sr = getattr(base, "sourceRange", None)
                         if sr is not None:
                             st = sr.start
-                            sliced_starts.add((getattr(st, "buffer", None), getattr(st, "offset", None)))
+                            pos = (getattr(st, "buffer", None), getattr(st, "offset", None))
+                            slice_meta[pos] = ("range", iv)
         reads = []
         for node in nodes:
             if isinstance(node, A.NamedValueExpression):
@@ -276,11 +350,14 @@ class AstRuleRunner:
                 if sym is None or not self._is_value_symbol(sym):
                     continue
                 sr = getattr(node, "sourceRange", None)
-                sliced = False
+                kind, iv = ("full", None)
                 if sr is not None:
                     st = sr.start
-                    sliced = (getattr(st, "buffer", None), getattr(st, "offset", None)) in sliced_starts
-                reads.append((sym, node, sliced))
+                    kind, iv = slice_meta.get(
+                        (getattr(st, "buffer", None), getattr(st, "offset", None)),
+                        ("full", None),
+                    )
+                reads.append((sym, node, kind, iv))
         return reads
 
     def _lhs_symbols(self, expr):
@@ -289,6 +366,7 @@ class AstRuleRunner:
             return []
         A = self.AST
         MemberAccess = getattr(self.pyslang.ast, "MemberAccessExpression", None)
+        ConversionExpr = getattr(self.pyslang.ast, "ConversionExpression", None)
         result = []
         seen = set()
 
@@ -310,7 +388,7 @@ class AstRuleRunner:
                 walk(getattr(node, "value", None))
             elif isinstance(node, A.RangeSelectExpression):
                 walk(getattr(node, "value", None))
-            elif isinstance(node, A.ConversionExpression):
+            elif ConversionExpr is not None and isinstance(node, ConversionExpr):
                 walk(getattr(node, "operand", None))
             elif isinstance(node, A.ConcatenationExpression):
                 for operand in getattr(node, "operands", []) or []:
@@ -776,6 +854,7 @@ class AstRuleRunner:
             adj = {}
             names = {}
             edge_loc = {}
+            self_slice_edges = {}
 
             def record_symbol(sym):
                 key = self._symbol_key(sym)
@@ -784,46 +863,65 @@ class AstRuleRunner:
 
             def add_assignment(assign, extra_reads=(), written_in_block=None,
                                local_keys=frozenset(), procedural=False):
+                lhs_node = getattr(assign, "left", None)
                 lhs_syms = [
-                    s for s in self._lhs_symbols(getattr(assign, "left", None))
+                    s for s in self._lhs_symbols(lhs_node)
                     if not self._is_local_symbol(s, local_keys)
                 ]
                 if not lhs_syms:
                     return
+                lhs_ivs_map = self._lhs_write_intervals(lhs_node)
                 loc = self._node_location(assign)
-                # group RHS reads by symbol key, record whether all occurrences are bit/range sliced
+                # group RHS reads by symbol key, recording (kind, interval) for each read
                 read_info = {}
-                for rsym, _node, sliced in self._reads_with_slice(getattr(assign, "right", None)):
+                for rsym, _node, kind, iv in self._reads_with_slice(getattr(assign, "right", None)):
                     if self._is_local_symbol(rsym, local_keys):
                         continue
                     rkey = record_symbol(rsym)
-                    if rkey not in read_info:
-                        read_info[rkey] = [rsym, True]
-                    if not sliced:
-                        read_info[rkey][1] = False
+                    read_info.setdefault(rkey, []).append((kind, iv))
                 for rsym, sliced in extra_reads:
                     if self._is_local_symbol(rsym, local_keys):
                         continue
                     rkey = record_symbol(rsym)
-                    if rkey not in read_info:
-                        read_info[rkey] = [rsym, True]
-                    if not sliced:
-                        read_info[rkey][1] = False
-                for rsym, _node in self._lhs_index_reads(getattr(assign, "left", None)):
+                    read_info.setdefault(rkey, []).append(("elem" if sliced else "full", None))
+                for rsym, _node in self._lhs_index_reads(lhs_node):
                     if self._is_local_symbol(rsym, local_keys):
                         continue
                     rkey = record_symbol(rsym)
-                    if rkey not in read_info:
-                        read_info[rkey] = [rsym, False]
-                    else:
-                        read_info[rkey][1] = False
+                    read_info.setdefault(rkey, []).append(("full", None))
+
+                def _disjoint_self_reads(lkey, r_entries):
+                    lhs_ivs = lhs_ivs_map.get(lkey)
+                    for kind, r_iv in r_entries:
+                        if kind == "full":
+                            return False
+                        if kind == "range":
+                            if lhs_ivs is None or r_iv is None:
+                                return False
+                            if any(not (r_iv[1] < l_iv[0] or l_iv[1] < r_iv[0]) for l_iv in lhs_ivs):
+                                return False
+                        elif kind == "elem":
+                            # Dynamic element select (e.g. for i: r[i] = r[i-1]) stays tolerated;
+                            # constant element select overlapping constant LHS interval is a true loop.
+                            if lhs_ivs is not None and r_iv is not None:
+                                if any(not (r_iv[1] < l_iv[0] or l_iv[1] < r_iv[0]) for l_iv in lhs_ivs):
+                                    return False
+                    return True
+
                 for lsym in lhs_syms:
                     lkey = record_symbol(lsym)
                     adj.setdefault(lkey, set())
-                    for rkey, (rsym, all_sliced) in read_info.items():
+                    for rkey, r_entries in read_info.items():
                         if lkey == rkey:
-                            if all_sliced:
-                                # valid prefix/shift-chain style slice self reference
+                            if _disjoint_self_reads(lkey, r_entries):
+                                # Track constant bit-slice dependencies to catch cross-assignment
+                                # mutual slice cycles (e.g. y[3:0]=y[7:4]; y[7:4]=y[3:0];).
+                                lhs_ivs = lhs_ivs_map.get(lkey)
+                                if lhs_ivs is not None:
+                                    for _kind, r_iv in r_entries:
+                                        if r_iv is not None:
+                                            for l_iv in lhs_ivs:
+                                                self_slice_edges.setdefault(lkey, []).append((l_iv, r_iv, loc))
                                 continue
                             if procedural and written_in_block is not None and lkey in written_in_block:
                                 # later sequential read of a signal already written in this block
@@ -914,6 +1012,43 @@ class AstRuleRunner:
                     body = getattr(node, "body", None)
                     if body is not None:
                         walk_statement(body, [], written, frozenset())
+            def _find_slice_cycle_loc(edges):
+                n = len(edges)
+                if n < 2:
+                    return None
+                color = [0] * n
+                for start in range(n):
+                    if color[start] != 0:
+                        continue
+                    stack = [(start, 0)]
+                    color[start] = 1
+                    while stack:
+                        u, nxt = stack[-1]
+                        r_iv = edges[u][1]
+                        advanced = False
+                        for v in range(nxt, n):
+                            l_iv = edges[v][0]
+                            if not (r_iv[1] < l_iv[0] or l_iv[1] < r_iv[0]):
+                                stack[-1] = (u, v + 1)
+                                if color[v] == 1:
+                                    return edges[v][2]
+                                if color[v] == 0:
+                                    color[v] = 1
+                                    stack.append((v, 0))
+                                    advanced = True
+                                    break
+                        if not advanced:
+                            color[u] = 2
+                            stack.pop()
+                return None
+
+            for lkey, s_edges in self_slice_edges.items():
+                cyc_loc = _find_slice_cycle_loc(s_edges)
+                if cyc_loc is not None:
+                    adj.setdefault(lkey, set()).add(lkey)
+                    if (lkey, lkey) not in edge_loc:
+                        edge_loc[(lkey, lkey)] = cyc_loc
+
             graphs.append((body_key, body_nodes, adj, names, edge_loc))
         return graphs
 
