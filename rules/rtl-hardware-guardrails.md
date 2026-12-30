@@ -17,6 +17,8 @@ globs: "**/rtl/**/*.sv, **/rtl/**/*.v, **/synth/*.xdc"
 7. **综合与仿真语义一致（`V29a`/`V29b`/`V30a`–`V30d`/`V31`/`R09` 已自动检查）**：可综合 RTL 禁 `casex`（`V29a`）与 `full_case`/`parallel_case` 指导注释（`V29b`）、禁 `#delay`（`V30a`）/`===`/`!==`（`V30b`）/`force`/`release`（`V30c`）与非豁免 `initial`（`V30d`）、SV 可综合函数必须显式 `function automatic`（`V31`）、例化禁 `.*` 隐式连接（`R09`）。
 8. **验证反“假通过”底线（`doctor` D4 静态门禁 + 仿真核对）**：验证参考模型源自规格书而非复制 DUT；流控模块必测随机反压、单拍包、极值边界与运行中途热复位；`verif/` 下禁止 UTF-8 BOM、`bins ... = default` 与 `posedge` 同沿阻塞驱动 `=`（`doctor` D4 硬报错 `ERROR`），`run.do` 必须传播非零退出码。
 
+- **预综合快筛红线**：进入仿真/综合前必须按 [workspace-hygiene.md](workspace-hygiene.md) 的四级闭环通过 `fsk_wb.py est-timing <mod>` 快筛（6 项硬阻断与真实 `%Error` 绝不可豁免）；完整退出码、缓存与 `run sim`/`run synth` 参数契约统一见 [workspace-hygiene.md](workspace-hygiene.md)。
+
 ## 2. 板级调试防污染准则（`V12` 自动检查）
 - 调试观测优先用 `(* mark_debug = "true" *)` + Vivado `Set Up Debug` / `create_debug_core` 创建 ILA，避免在 RTL 源码中直接例化 ILA IP 核。
 - 交互控制优先复用现有控制通道；确需 VIO IP 时须隔离在 `rtl/board/` 的 `` `ifdef SYNTHESIS `` 保护块内，保证纯 RTL 可直接仿真。

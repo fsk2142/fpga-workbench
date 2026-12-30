@@ -52,6 +52,23 @@ from workbench_schema import (
 )
 
 
+CHECK_DIR = CHECK.parent
+if str(CHECK_DIR) not in sys.path:
+    sys.path.insert(0, str(CHECK_DIR))
+try:
+    from fpga_rtl_format_common import HABITS_RULES, HW_CRITICAL_RULES
+except ImportError:  # pragma: no cover - 保底常量与 fpga_rtl_format_common 保持一致
+    HW_CRITICAL_RULES = tuple(
+        "R09 R16 R18 O02 V27 V28 V29a V29b V30a V30b V30c V30d V31 V32a V32b V33 V34 V35a V35b V35c".split()
+    )
+    HABITS_RULES = tuple(
+        "P1 V9 V12 V14 V17 V20a V20b V21 V22 V22b V22c V23 V24 V26a V26b "
+        "R15 R17 R40a R40b R40c R40d R57 R65 F1 F2 O01".split()
+    )
+HW_CRITICAL_SET = frozenset(HW_CRITICAL_RULES)
+HABITS_SET = frozenset(HABITS_RULES)
+
+
 def _add_issue(issues, code, severity, path, message):
     issues.append({
         "code": code,
@@ -1472,46 +1489,48 @@ def run_doctor(root: Path, strict: bool = False, as_json: bool = False, skip_cor
                     if "_top_prj/" in p or p.startswith("rtl/"):
                         _add_issue(issues, "D3", "ERROR", p, f"板级工程存在兄弟子系统 RTL 镜像拷贝 '{filename}'。")
 
-    # D7: RTL core (hw-critical + core style) & habits check
+    # D7: RTL core (hw-critical + core style) & habits check (single merged --profile gate pass)
     if not skip_core:
-        hw_critical = frozenset({
-            "R09", "R16", "R18", "O02", "V27", "V28", "V29a", "V29b",
-            "V30a", "V30b", "V30c", "V30d", "V31", "V32a", "V32b",
-            "V33", "V34", "V35a", "V35b", "V35c",
-        })
-        for profile in ("core", "habits"):
-            proc = subprocess.run(
-                python_command(CHECK, ("--profile", profile, "--root", root, "--json", root)),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            if proc.stdout.strip():
-                rep = json.loads(proc.stdout)
-                for rec in rep.get("files", []):
-                    if rec.get("status") != "checked":
-                        continue
-                    for rule in rec.get("rules", []):
-                        rid = rule.get("rule_id")
-                        tag = "hw" if (profile == "core" and rid in hw_critical) else profile
-                        for f in rule.get("findings", []):
-                            if f.get("warning_level") == "serious":
-                                _add_issue(
-                                    issues,
-                                    "D7",
-                                    "ERROR",
-                                    rec.get("path", "-"),
-                                    f"[{tag}:{rid}] L{f.get('start', {}).get('line', 1)}: {f.get('reason', '')}",
-                                )
-                            elif f.get("status") in {"review", "unresolved"}:
-                                _add_issue(
-                                    issues,
-                                    "D7",
-                                    "WARN" if profile == "core" else "INFO",
-                                    rec.get("path", "-"),
-                                    f"[{tag}:{rid}] L{f.get('start', {}).get('line', 1)}: {f.get('reason', '')}",
-                                )
+        proc = subprocess.run(
+            python_command(CHECK, ("--profile", "gate", "--root", root, "--json", root)),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.stdout.strip():
+            rep = json.loads(proc.stdout)
+            for rec in rep.get("files", []):
+                if rec.get("status") != "checked":
+                    continue
+                for rule in rec.get("rules", []):
+                    rid = rule.get("rule_id")
+                    if rid in HW_CRITICAL_SET:
+                        tag = "hw"
+                        review_severity = "WARN"
+                    elif rid in HABITS_SET:
+                        tag = "habits"
+                        review_severity = "INFO"
+                    else:
+                        tag = "core"
+                        review_severity = "WARN"
+                    for f in rule.get("findings", []):
+                        if f.get("warning_level") == "serious":
+                            _add_issue(
+                                issues,
+                                "D7",
+                                "ERROR",
+                                rec.get("path", "-"),
+                                f"[{tag}:{rid}] L{f.get('start', {}).get('line', 1)}: {f.get('reason', '')}",
+                            )
+                        elif f.get("status") in {"review", "unresolved"}:
+                            _add_issue(
+                                issues,
+                                "D7",
+                                review_severity,
+                                rec.get("path", "-"),
+                                f"[{tag}:{rid}] L{f.get('start', {}).get('line', 1)}: {f.get('reason', '')}",
+                            )
 
     if semantic:
         _run_semantic_checks(root, manifest, issues)

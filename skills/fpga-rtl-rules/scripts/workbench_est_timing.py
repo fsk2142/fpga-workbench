@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import math
 import os
@@ -37,6 +38,7 @@ if str(SEMANTIC_DIR) not in sys.path:
     sys.path.insert(0, str(SEMANTIC_DIR))
 
 import manifest_closure  # noqa: E402
+from workbench_hygiene import load_manifest  # noqa: E402
 
 
 DEFAULT_OSS_CAD_DIRS = (
@@ -109,10 +111,34 @@ FAMILY_DELAY_MODEL = {
 
 RISK_RATIO_LOW_MAX = 0.95
 RISK_RATIO_MEDIUM_MAX = 1.35
+CACHE_SCHEMA_VERSION = 1
+EST_SCHEMA_VERSION = 2
+EST_CACHE_FILENAME = "est_timing_cache.json"
+UNCACHEABLE_TOOL_STATUSES = frozenset({"unavailable", "timeout", "too_large"})
+VERILATOR_KNOWN_STATUSES = frozenset({"pass", "warn", "fail", "unavailable", "timeout"})
+YOSYS_KNOWN_STATUSES = frozenset({"pass", "fail", "unavailable", "timeout", "too_large"})
+_MISSING_MODULE_MESSAGE_MARKERS = (
+    "cannot find file containing module",
+    "module not found",
+    "unknown module",
+)
+_SKIP_HEADER_DIRS = frozenset({
+    "verif",
+    "synth",
+    "build",
+    "doc",
+    "ref",
+    "bit",
+    ".git",
+    "node_modules",
+    "__pycache__",
+    "arch",
+})
 
 _VERILATOR_DIAG_RE = re.compile(
     r"^%(Error|Warning)(?:-([A-Z0-9_]+))?:\s*(?:((?:[A-Za-z]:)?[^:\r\n]+?):(\d+)(?::(\d+))?:\s*)?(.*)$"
 )
+_VERILATOR_EXIT_SUMMARY_RE = re.compile(r"^Exiting due to \d+ (?:error|warning)\(s\)$")
 _LTP_HEADER_RE = re.compile(r"Longest topological path in\s+(\S+)\s+\(length=(\d+)\):")
 _LTP_NODE_RE = re.compile(r"^\s+(\d+):\s+(.+?)(?:\s+\(via\s+(.+)\))?\s*$")
 _STAT_CELL_RE = re.compile(r"^\s+(\d+)\s+([A-Z][A-Z0-9_]+)\s*$")
@@ -292,12 +318,15 @@ def parse_verilator_output(text: str) -> dict:
         if _is_stub_path(fpath):
             continue
         code = code or level.upper()
+        message = msg.strip()
+        if code in ("ERROR", "WARNING") and _VERILATOR_EXIT_SUMMARY_RE.match(message):
+            continue
         item = {
             "level": level.lower(),
             "code": code,
             "file": Path(fpath).as_posix() if fpath else "-",
             "line": int(lineno) if lineno else 0,
-            "message": msg.strip(),
+            "message": message,
         }
         code_counts[code] = code_counts.get(code, 0) + 1
         if level == "Error":
@@ -406,6 +435,9 @@ def run_verilator_lint(
         status = "warn"
     else:
         status = "pass"
+    all_errors_missing_module = bool(parsed["errors"]) and all(
+        _is_missing_module_error(err) for err in parsed["errors"]
+    )
     return {
         "status": status,
         "returncode": proc.returncode,
@@ -415,6 +447,7 @@ def run_verilator_lint(
         "review_warning_count": len(parsed["review_warnings"]),
         "advisory_warning_count": len(parsed["advisory_warnings"]),
         "code_counts": parsed["code_counts"],
+        "all_errors_missing_module": all_errors_missing_module,
         "errors": parsed["errors"][:15],
         "blocking_warnings": parsed["blocking_warnings"][:15],
         "review_warnings": parsed["review_warnings"][:10],
@@ -798,8 +831,9 @@ def estimate_target(
     verilator_strict: bool = False,
     oss_cad_dir: Path | None = None,
     timeout: int = 30,
+    tools: dict | None = None,
 ) -> dict:
-    tools = discover_tools(oss_cad_dir)
+    tools = tools if tools is not None else discover_tools(oss_cad_dir)
     closures = manifest_closure.collect_closures([target])
     results = []
     any_hard_error = False
@@ -910,7 +944,7 @@ def estimate_target(
         results.append(item)
 
     return {
-        "schema_version": 2,
+        "schema_version": EST_SCHEMA_VERSION,
         "target": target.resolve().as_posix() if target.exists() else str(target),
         "tools": {
             "oss_cad_root": tools["oss_cad_root"].as_posix() if tools["oss_cad_root"] else None,
@@ -923,6 +957,453 @@ def estimate_target(
         "disclaimer": "预综合拓扑估算（不含 Vivado 真实布线与 XDC 例外），仅作仿真前快速摸底；最终时序签核仍以 fsk_wb.py run synth 为准。",
         "results": results,
     }
+
+
+def _norm_cache_path(path: Path) -> str:
+    try:
+        return os.path.normcase(str(path.resolve()))
+    except OSError:
+        return os.path.normcase(str(path))
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        digest = sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _tool_binary_fingerprint(raw) -> dict | None:
+    if not raw:
+        return None
+    path = Path(raw)
+    entry = {"path": _norm_cache_path(path), "size": None, "mtime_ns": None}
+    try:
+        stat = path.stat()
+        entry["size"] = stat.st_size
+        entry["mtime_ns"] = stat.st_mtime_ns
+    except OSError:
+        pass
+    return entry
+
+
+def _is_skipped_header_dir(name: str) -> bool:
+    low = name.lower()
+    return low in _SKIP_HEADER_DIRS or "_bak_" in low or "_archive" in low
+
+
+def _scan_header_files(directories: list[Path], explicit_incdirs: list[Path] | None = None) -> list[dict]:
+    """Recursively hash .svh/.vh/.inc headers under each directory, skipping build/test/backup trees."""
+    found: dict[str, Path] = {}
+    seen_dirs: set[str] = set()
+    explicit_roots = directories if explicit_incdirs is None else explicit_incdirs
+    explicit_norms = {_norm_cache_path(Path(raw_dir)) for raw_dir in explicit_roots}
+    for raw_dir in directories:
+        directory = Path(raw_dir)
+        try:
+            if not directory.is_dir():
+                continue
+        except OSError:
+            continue
+        norm_dir = _norm_cache_path(directory)
+        if norm_dir in seen_dirs:
+            continue
+        seen_dirs.add(norm_dir)
+        for base, dirnames, filenames in os.walk(directory, topdown=True, onerror=lambda _exc: None):
+            kept_dirs = []
+            for name in sorted(dirnames):
+                child = Path(base) / name
+                if _is_skipped_header_dir(name):
+                    child_norm = _norm_cache_path(child)
+                    if not any(
+                        exp_norm == child_norm or exp_norm.startswith(child_norm + os.sep)
+                        for exp_norm in explicit_norms
+                    ):
+                        continue
+                kept_dirs.append(name)
+            dirnames[:] = kept_dirs
+            for name in sorted(filenames):
+                if Path(name).suffix.lower() not in manifest_closure.HEADER_SUFFIXES:
+                    continue
+                entry = Path(base) / name
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                found.setdefault(_norm_cache_path(entry), entry)
+    return [{"path": key, "sha256": _file_sha256(found[key])} for key in sorted(found)]
+
+
+def compute_est_cache_key(
+    target: Path,
+    *,
+    part: str | None = None,
+    fast_coarse: bool = False,
+    verilator_strict: bool = False,
+    timeout: int = 30,
+    tools: dict | None = None,
+) -> tuple[str | None, dict]:
+    """Build a precise content-hash cache key covering closure, config and tool fingerprints."""
+    try:
+        closures = manifest_closure.collect_closures([Path(target)])
+    except OSError as exc:
+        return None, {"reason": f"解析依赖闭包失败: {exc}"}
+    if len(closures) != 1:
+        return None, {
+            "closure_count": len(closures),
+            "reason": f"目标解析得到 {len(closures)} 个闭包，无法生成单一缓存键",
+        }
+    closure = closures[0]
+    if closure.unresolved:
+        return None, {"reason": "闭包未解析（unresolved）", "unresolved": list(closure.unresolved)}
+    if closure.manifest.get("is_package"):
+        return None, {"reason": "纯 package 模块（is_package=true），无综合顶层"}
+    top = _infer_top(closure, None)
+    if not closure.sources or not top:
+        return None, {"reason": "缺少可编译 RTL 源文件或无法推断顶层模块名"}
+
+    used_tools = tools if tools is not None else discover_tools()
+    eff_part = part or closure.part
+    family, _ = classify_xilinx_family(eff_part)
+    clock_ns, clock_name = extract_min_clock_ns(closure.manifest)
+    script_hashes = {
+        "workbench_est_timing.py": _file_sha256(Path(__file__).resolve()),
+        "manifest_closure.py": _file_sha256(Path(manifest_closure.__file__).resolve()),
+    }
+    stub_entries = []
+    if closure.use_amd_stubs:
+        for stub in _amd_stub_files(True):
+            stub_entries.append({"path": _norm_cache_path(stub), "sha256": _file_sha256(stub)})
+    source_entries = [
+        {"path": _norm_cache_path(src), "sha256": _file_sha256(src)}
+        for src in closure.sources
+    ]
+    incdir_entries = [_norm_cache_path(incdir) for incdir in closure.incdirs]
+    header_dirs = list(closure.incdirs) + [Path(src).parent for src in closure.sources]
+    header_entries = _scan_header_files(header_dirs, closure.incdirs)
+    payload = {
+        "cache_schema_version": CACHE_SCHEMA_VERSION,
+        "est_timing_schema_version": EST_SCHEMA_VERSION,
+        "script_hashes": script_hashes,
+        "amd_stubs": stub_entries,
+        "sources": source_entries,
+        "incdirs": incdir_entries,
+        "headers": header_entries,
+        "config": {
+            "top": top,
+            "part": eff_part,
+            "family": family,
+            "clock_ns": clock_ns,
+            "clock_name": clock_name,
+            "defines": list(closure.defines),
+            "param_overrides": list(closure.param_overrides),
+            "use_amd_stubs": bool(closure.use_amd_stubs),
+            "fast_coarse": bool(fast_coarse),
+            "verilator_strict": bool(verilator_strict),
+            "timeout": int(timeout),
+        },
+        "tools": {
+            "oss_cad_root": _norm_cache_path(Path(used_tools["oss_cad_root"])) if used_tools.get("oss_cad_root") else None,
+            "yosys_bin": _tool_binary_fingerprint(used_tools.get("yosys_bin")),
+            "verilator_bin": _tool_binary_fingerprint(used_tools.get("verilator_bin")),
+            "verilator_root": (
+                _norm_cache_path(Path(used_tools["verilator_root"])) if used_tools.get("verilator_root") else None
+            ),
+        },
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    cache_key = sha256(encoded).hexdigest()
+    meta = {
+        "top": top,
+        "part": eff_part,
+        "family": family,
+        "clock_ns": clock_ns,
+        "source_count": len(source_entries),
+        "header_count": len(header_entries),
+    }
+    return cache_key, meta
+
+
+def read_est_cache(cache_path: Path) -> dict:
+    """Return parsed cache payload, or {} on any missing/corrupt/invalid cache (miss)."""
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_cached_report(build_root: Path | None, cache_key: str | None) -> dict | None:
+    if build_root is None or not cache_key:
+        return None
+    payload = read_est_cache(build_root / EST_CACHE_FILENAME)
+    if not payload:
+        return None
+    if payload.get("cache_schema_version") != CACHE_SCHEMA_VERSION:
+        return None
+    if payload.get("cache_key") != cache_key:
+        return None
+    report = payload.get("report")
+    if not isinstance(report, dict):
+        return None
+    if report.get("schema_version") != EST_SCHEMA_VERSION:
+        return None
+    results = report.get("results")
+    if not isinstance(results, list) or not results:
+        return None
+    return report
+
+
+def write_est_cache(build_root: Path, cache_key: str, report: dict) -> None:
+    payload = {
+        "cache_schema_version": CACHE_SCHEMA_VERSION,
+        "cache_key": cache_key,
+        "report": report,
+    }
+    cache_path = build_root / EST_CACHE_FILENAME
+    try:
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        build_root.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(text, encoding="utf-8")
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"[WARN] 写入 est-timing 缓存失败（不影响本次运行）: {cache_path}: {exc}", file=sys.stderr)
+
+
+def _blocking_codes_from_verilator(verilator: dict) -> list[str]:
+    if not isinstance(verilator, dict):
+        return []
+    codes: list[str] = []
+    blocking_warnings = verilator.get("blocking_warnings")
+    if isinstance(blocking_warnings, (list, tuple)):
+        for diag in blocking_warnings:
+            if isinstance(diag, dict):
+                code = str(diag.get("code") or "").upper()
+                if code in BLOCKING_VERILATOR_CODES and code not in codes:
+                    codes.append(code)
+    code_counts = verilator.get("code_counts")
+    if isinstance(code_counts, dict):
+        for code in code_counts:
+            upper = str(code).upper()
+            if upper in BLOCKING_VERILATOR_CODES and upper not in codes:
+                codes.append(upper)
+    return codes
+
+
+def _blocking_diag_brief(verilator: dict, *, limit: int = 3) -> str:
+    parts = []
+    warning_list = verilator.get("blocking_warnings")
+    if not isinstance(warning_list, (list, tuple)):
+        return ""
+    for diag in warning_list[:limit]:
+        if isinstance(diag, dict):
+            fname = Path(str(diag.get("file") or "-")).name
+            parts.append(f"{diag.get('code', '?')} {fname}:{diag.get('line', 0)}")
+    return "; ".join(parts)
+
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_missing_module_error(error) -> bool:
+    if not isinstance(error, dict):
+        return False
+    code = str(error.get("code") or "").strip().upper()
+    if code == "MODMISSING":
+        return True
+    message = str(error.get("message") or "").lower()
+    return any(marker in message for marker in _MISSING_MODULE_MESSAGE_MARKERS)
+
+
+def _all_errors_missing_module(verilator: dict, errors: list, error_count: int) -> bool:
+    """Allow the missing-module warn branch only with full evidence, never on truncated lists."""
+    if "all_errors_missing_module" in verilator:
+        return verilator.get("all_errors_missing_module") is True
+    if error_count <= 0 or not errors or len(errors) < error_count:
+        return False
+    return all(_is_missing_module_error(err) for err in errors)
+
+
+def evaluate_pregate(report: dict, *, allow_high_risk: bool = False) -> dict:
+    """Evaluate a pre-gate report by strict priority without trusting any_hard_error or exit codes."""
+    if not isinstance(report, dict):
+        reason = "预检报告格式非法（非 JSON 对象），无法判定，告警放行"
+        return {
+            "action": "warn",
+            "reasons": [reason],
+            "summary_lines": [f"[EST-TIMING][WARN] {reason}"],
+        }
+    results = report.get("results")
+    if not isinstance(results, list) or not results:
+        reason = "预检报告缺少非空 results 列表，无法判定，告警放行"
+        return {
+            "action": "warn",
+            "reasons": [reason],
+            "summary_lines": ["[EST-TIMING][WARN] 预检报告为空（无结果条目）。"],
+        }
+
+    hard_blocks: list[str] = []
+    high_blocks: list[str] = []
+    warnings: list[str] = []
+    summary_lines: list[str] = []
+
+    for raw_item in results:
+        if not isinstance(raw_item, dict):
+            warnings.append("预检报告包含非法结果条目（非对象），已忽略并告警放行")
+            summary_lines.append("[EST-TIMING][WARN] 忽略非法结果条目（非对象）。")
+            continue
+        module = str(raw_item.get("module") or "-")
+        status = raw_item.get("status")
+        if status == "skipped":
+            summary_lines.append(f"[EST-TIMING SKIP] {module}: {raw_item.get('reason', '')}")
+            continue
+        if status == "unresolved":
+            errors = [str(err) for err in (raw_item.get("errors") or [])]
+            detail = "；".join(errors) if errors else "目标闭包未解析"
+            warnings.append(f"{module}: unresolved（{detail}），告警放行")
+            summary_lines.append(f"[EST-TIMING UNRESOLVED] {module}: {detail}")
+            continue
+
+        verilator = raw_item.get("verilator") if isinstance(raw_item.get("verilator"), dict) else None
+        yosys = raw_item.get("yosys") if isinstance(raw_item.get("yosys"), dict) else None
+        tool_issues = []
+        if verilator is None:
+            tool_issues.append("缺少 verilator 工具字典")
+        elif verilator.get("status") not in VERILATOR_KNOWN_STATUSES:
+            tool_issues.append(f"verilator.status 缺失或非法（{verilator.get('status')!r}）")
+        if yosys is None:
+            tool_issues.append("缺少 yosys 工具字典")
+        elif yosys.get("status") not in YOSYS_KNOWN_STATUSES:
+            tool_issues.append(f"yosys.status 缺失或非法（{yosys.get('status')!r}）")
+        if tool_issues:
+            detail = "；".join(tool_issues)
+            warnings.append(
+                f"{module}: 预检结果工具字段不完整（{detail}；status={status or '-'}），无法判定，告警放行"
+            )
+            summary_lines.append(
+                f"[EST-TIMING][WARN] {module}: 工具字段不完整（{detail}；status={status or '-'}）。"
+            )
+        parts = []
+
+        if verilator is not None:
+            vstatus = verilator.get("status")
+            reported_blocking = _safe_int(verilator.get("blocking_warning_count"))
+            codes = _blocking_codes_from_verilator(verilator)
+            blocking = reported_blocking if reported_blocking > 0 else len(codes)
+            error_count = _safe_int(verilator.get("error_count"))
+            raw_errors = verilator.get("errors")
+            errors = raw_errors if isinstance(raw_errors, list) else []
+            if reported_blocking > 0 or codes:
+                code_text = "/".join(codes) if codes else "LATCH/UNOPTFLAT/MULTIDRIVEN/COMBDLY/BLKSEQ/INFINITELOOP"
+                brief = _blocking_diag_brief(verilator)
+                suffix = f"（{brief}）" if brief else ""
+                hard_blocks.append(
+                    f"{module}: Verilator 命中 {blocking} 项硬件硬阻断（{code_text}）{suffix}；"
+                    "此类错误不可用 --allow-high-risk 放行，必须修复 RTL。"
+                )
+            elif error_count > 0 or errors:
+                if error_count > 0 and errors and _all_errors_missing_module(verilator, errors, error_count):
+                    warnings.append(
+                        f"{module}: Verilator 仅报缺模块类 %Error（error_count={error_count}；"
+                        "常见于例化加密 IP 或缺少 verif/models 模块），告警放行"
+                    )
+                else:
+                    brief = _blocking_diag_brief({"blocking_warnings": errors})
+                    suffix = f"（{brief}）" if brief else ""
+                    hard_blocks.append(
+                        f"{module}: Verilator 报出 {max(error_count, len(errors))} 个真实 %Error"
+                        f"（非缺模块类）{suffix}；此类错误不可用 --allow-high-risk 放行，必须修复 RTL。"
+                    )
+            elif vstatus in ("unavailable", "timeout", "too_large", "unresolved"):
+                warnings.append(f"{module}: Verilator {vstatus}（{verilator.get('error', '')}），告警放行")
+            elif vstatus == "fail":
+                warnings.append(
+                    f"{module}: Verilator status=fail 但无错误诊断（error_count=0，blocking_warning_count=0），"
+                    "可能为异常退出，告警放行"
+                )
+            parts.append(
+                f"Verilator={str(vstatus or '-').upper()} (err={verilator.get('error_count', 0)}, "
+                f"blocking={blocking}, review={verilator.get('review_warning_count', 0)})"
+            )
+
+        if yosys is not None:
+            ystatus = yosys.get("status")
+            risk = yosys.get("risk")
+            if ystatus == "pass" and risk == "HIGH":
+                risk_reason = yosys.get("risk_reason") or "预估逻辑级数/路径延迟超出目标周期"
+                if allow_high_risk:
+                    warnings.append(
+                        f"{module}: Yosys 预估时序风险 HIGH（已由 --allow-high-risk 显式放行）：{risk_reason}"
+                    )
+                else:
+                    high_blocks.append(
+                        f"{module}: Yosys 预估时序风险 HIGH：{risk_reason}；"
+                        "可加 --allow-high-risk 显式放行，或先插流水线/拆子模块复测"
+                    )
+            elif ystatus in ("unavailable", "timeout", "too_large", "unresolved", "fail"):
+                detail = yosys.get("error") or yosys.get("note") or ""
+                warnings.append(f"{module}: Yosys {ystatus}（{detail}），告警放行")
+            if ystatus == "pass":
+                delay = yosys.get("est_delay_ns")
+                delay_text = f", delay={delay}ns" if delay is not None else ""
+                parts.append(f"Yosys=RISK:{risk or '?'}{delay_text}")
+            else:
+                parts.append(f"Yosys={str(ystatus or '-').upper()}")
+
+        if not parts:
+            parts.append(f"status={status or '-'}")
+        summary_lines.append(f"[EST-TIMING] {module}: " + " | ".join(parts))
+
+    if hard_blocks:
+        action = "block"
+        reasons = hard_blocks + high_blocks + warnings
+    elif high_blocks and not allow_high_risk:
+        action = "block"
+        reasons = high_blocks + warnings
+    elif high_blocks or warnings:
+        action = "warn"
+        reasons = high_blocks + warnings
+    else:
+        action = "pass"
+        reasons = []
+    return {"action": action, "reasons": reasons, "summary_lines": summary_lines}
+
+
+def should_cache_report(report: dict) -> bool:
+    """Cache only when at least one non-skipped result exists and no tool is unstable/crashed."""
+    results = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(results, list) or not results:
+        return False
+    non_skipped = [item for item in results if isinstance(item, dict) and item.get("status") != "skipped"]
+    if not non_skipped:
+        return False
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        for tool_key in ("verilator", "yosys"):
+            tool = item.get(tool_key)
+            if not isinstance(tool, dict):
+                continue
+            if tool.get("status") in UNCACHEABLE_TOOL_STATUSES:
+                return False
+            if tool_key == "yosys" and tool.get("status") == "fail":
+                return False
+            if (
+                tool_key == "verilator"
+                and tool.get("status") == "fail"
+                and _safe_int(tool.get("error_count")) == 0
+                and _safe_int(tool.get("blocking_warning_count")) == 0
+            ):
+                return False
+    return True
 
 
 def _format_hops(hb: dict, family: str) -> str:
@@ -947,6 +1428,8 @@ def _format_hops(hb: dict, family: str) -> str:
 
 def render_text(report: dict) -> str:
     lines = []
+    if report.get("cached"):
+        lines.append("[EST-TIMING] (cached) 命中内容哈希缓存，复用上次预检报告。")
     for item in report.get("results", []):
         mod = item.get("module", "-")
         status = item.get("status")
@@ -1032,6 +1515,23 @@ def render_text(report: dict) -> str:
     return "\n".join(lines)
 
 
+def resolve_est_cache_build_root(target: Path) -> Path | None:
+    """Return <subsys>/build/<mod> for a single module dir under a subsystem, else None."""
+    try:
+        resolved = Path(target).resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_dir():
+        return None
+    manifest = load_manifest(resolved)
+    if not isinstance(manifest, dict) or manifest.get("kind") != "module" or manifest.get("is_package"):
+        return None
+    parent_manifest = load_manifest(resolved.parent)
+    if not isinstance(parent_manifest, dict) or parent_manifest.get("kind") != "subsystem":
+        return None
+    return resolved.parent / "build" / resolved.name
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1054,30 +1554,76 @@ def main(argv=None) -> int:
     parser.add_argument("--oss-cad-dir", type=Path, help="指定 OSS CAD Suite 根目录（默认自动探测 C:\\DevSoft\\OssCadSuite）")
     parser.add_argument("--timeout", type=int, default=30, help="Yosys 单模块超时时间（秒，默认 30，超时记为 TOO_LARGE）")
     parser.add_argument("--fail-on-high-risk", action="store_true", help="当预估时序风险为 HIGH 时返回退出码 1")
+    parser.add_argument("--no-cache", action="store_true", help="强制跳过 est_timing_cache.json 缓存读写")
     parser.add_argument("--json", action="store_true", help="输出 UTF-8 JSON")
     args = parser.parse_args(argv)
 
     if args.no_verilator and args.no_yosys:
         parser.error("--no-verilator 与 --no-yosys 不能同时指定。")
 
-    report = estimate_target(
-        args.target,
-        top=args.top,
-        part=args.part,
-        family_override=args.family,
-        clock_ns_override=args.clock_ns,
-        run_verilator=not args.no_verilator,
-        run_yosys=not args.no_yosys,
-        fast_coarse=args.fast_coarse,
-        verilator_strict=args.verilator_strict,
-        oss_cad_dir=args.oss_cad_dir,
-        timeout=args.timeout,
+    cache_disabled = (
+        args.no_cache
+        or args.no_verilator
+        or args.no_yosys
+        or args.fast_coarse
+        or args.clock_ns is not None
+        or args.top is not None
+        or args.part is not None
+        or args.family is not None
+        or args.verilator_strict
     )
+    tools = None
+    cache_build_root = None
+    cache_key = None
+    cached_report = None
+    from_cache = False
+    if not cache_disabled:
+        cache_build_root = resolve_est_cache_build_root(args.target)
+        if cache_build_root is not None:
+            tools = discover_tools(args.oss_cad_dir)
+            cache_key, _cache_meta = compute_est_cache_key(
+                args.target,
+                part=args.part,
+                timeout=args.timeout,
+                tools=tools,
+            )
+            if cache_key:
+                cached_report = load_cached_report(cache_build_root, cache_key)
 
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+    if cached_report is not None:
+        report = cached_report
+        from_cache = True
     else:
-        print(render_text(report))
+        report = estimate_target(
+            args.target,
+            top=args.top,
+            part=args.part,
+            family_override=args.family,
+            clock_ns_override=args.clock_ns,
+            run_verilator=not args.no_verilator,
+            run_yosys=not args.no_yosys,
+            fast_coarse=args.fast_coarse,
+            verilator_strict=args.verilator_strict,
+            oss_cad_dir=args.oss_cad_dir,
+            timeout=args.timeout,
+            tools=tools,
+        )
+        if not cache_disabled and cache_build_root is not None and cache_key:
+            post_key, _post_meta = compute_est_cache_key(
+                args.target,
+                part=args.part,
+                timeout=args.timeout,
+                tools=tools,
+            )
+            if post_key == cache_key and should_cache_report(report):
+                write_est_cache(cache_build_root, cache_key, report)
+
+    output_report = dict(report)
+    output_report["cached"] = from_cache
+    if args.json:
+        print(json.dumps(output_report, ensure_ascii=False, indent=2))
+    else:
+        print(render_text(output_report))
 
     if report["any_unavailable"]:
         return 2

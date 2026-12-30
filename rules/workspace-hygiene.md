@@ -38,7 +38,9 @@ globs: "**/*"
 
 - 新建目录必须调用 `fsk_wb.py new --kind <module|subsystem|board>`，补齐存量骨架调用 `fsk_wb.py init-skeleton <root>`，禁止手搓非标结构。
 - 更新验证、综合、总控快照、变更和踩坑文档必须调用 `fsk_wb.py doc <subcommand>`，禁止自由发挥新建 `.md`。
-- 运行仿真/综合/板级 Vivado 优先调用 `fsk_wb.py run` 或模块内 `run_all.ps1` / `run_synth.ps1` / `run_vivado.ps1`，确保 0 泄漏。
+- **标准四级开发验证闭环（按序执行，禁止跳级）**：**① `fsk_wb.py gate --fix <target>` → ② `fsk_wb.py est-timing <mod>`（或由 `fsk_wb.py run sim/synth <mod>` 自动执行；单独运行 `est-timing` 与 `run sim/synth` 共用 `build/<mod>/est_timing_cache.json` 内容哈希缓存）→ ③ `fsk_wb.py run sim <mod>`（QuestaSim 功能/覆盖仿真）→ ④ `fsk_wb.py run synth <mod>`（Vivado OOC 综合）**。严禁跳过 `gate --fix` 与 `est-timing` 快筛直接进入 Vivado 综合。
+- 仿真与综合统一优先通过 `fsk_wb.py run sim <mod>` / `fsk_wb.py run synth <mod>`（板级用 `fsk_wb.py run board <prj> --step <create|bit|synth>`）执行，产物统一隔离在 `<subsystem>/build/<mod>/`；模块内 `run_all.ps1` / `run_synth.ps1` / `run_vivado.ps1` 仅作为底层脚本，禁止绕过 `run` 散跑造成目录污染。
+- 前置 `est-timing` 门禁在检测到本机 OSS CAD Suite 时必跑：默认拦截 Verilator 6 项硬阻断与 Yosys `HIGH` 风险；单独运行 `fsk_wb.py est-timing <mod>` 命中 6 项硬阻断 / `%Error` / `unresolved` 返回退出码 1，工具缺失返回 2，仅 `HIGH` 风险默认返回 0（传 `--fail-on-high-risk` 返回 1）；标准模块目标自动复用 `build/<mod>/est_timing_cache.json` 内容哈希缓存（`--no-cache` 强制跳过）。`--allow-high-risk`（仅放行 Yosys `HIGH` 风险，绝不放行 Verilator 6 项硬阻断）与 `--skip-est`（或 `FSK_WB_SKIP_EST=1`，仅临时排障）仅属于 `fsk_wb.py run sim` / `run synth`；未安装 OSS CAD Suite 时自动跳过。
 - 交付前必须运行 `fsk_wb.py doctor <root> --strict` 并通过（退出码 0）。
 
 ## 与 AMD Ross / Vivado MCP 协同护栏

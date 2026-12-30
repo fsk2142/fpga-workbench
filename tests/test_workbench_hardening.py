@@ -1,9 +1,14 @@
+from contextlib import redirect_stdout
+import io
 import json
+import os
 import subprocess
 import sys
+import types
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = PLUGIN_ROOT / "skills/fpga-rtl-rules/scripts"
@@ -857,6 +862,85 @@ class WorkbenchHardeningTests(unittest.TestCase):
             )
             board_run_do = (sub / "b_prj/verif/run.do").read_text(encoding="utf-8")
             self.assertIn("-cover sbceft", board_run_do)
+
+    def test_doctor_d7_uses_single_gate_profile_and_preserves_tags_and_severity(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "doc_sub"
+            subprocess.run(
+                [sys.executable, "-B", str(CLI), "new", "--kind", "subsystem", "--subsystem", str(sub)],
+                check=True, capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, "-B", str(CLI), "new", "--kind", "module", "--subsystem", str(sub),
+                 "--name", "m1", "--clock", "i_clk=8"],
+                check=True, capture_output=True,
+            )
+            subprocess.run(
+                [sys.executable, "-B", str(CLI), "doc", "sync-lint", str(sub / "m1"), "--check"],
+                check=True, capture_output=True,
+            )
+            import workbench_doctor as doctor
+
+            fake_rep = {
+                "files": [{
+                    "status": "checked",
+                    "path": "m1/rtl/m1.sv",
+                    "rules": [
+                        {"rule_id": "V29a", "findings": [
+                            {"warning_level": "serious", "status": "fail", "start": {"line": 10}, "reason": "casex"},
+                            {"warning_level": None, "status": "review", "start": {"line": 11}, "reason": "hw review"},
+                        ]},
+                        {"rule_id": "R02", "findings": [
+                            {"warning_level": None, "status": "review", "start": {"line": 12}, "reason": "core review"},
+                        ]},
+                        {"rule_id": "R57", "findings": [
+                            {"warning_level": None, "status": "review", "start": {"line": 13}, "reason": "habits review"},
+                        ]},
+                    ],
+                }],
+            }
+            calls = []
+
+            def fake_run(cmd, **_kwargs):
+                calls.append([str(part) for part in cmd])
+                return types.SimpleNamespace(stdout=json.dumps(fake_rep), stderr="", returncode=0)
+
+            out = io.StringIO()
+            with mock.patch.object(doctor.subprocess, "run", side_effect=fake_run), redirect_stdout(out):
+                doctor.run_doctor(sub, skip_core=False, as_json=True)
+
+            self.assertEqual(len(calls), 1, calls)
+            cmd = calls[0]
+            profile_index = cmd.index("--profile")
+            self.assertEqual(cmd[profile_index + 1], "gate")
+            self.assertFalse(any("--profile" in call and "core" in call for call in calls))
+
+            payload = json.loads(out.getvalue())
+            d7 = [issue for issue in payload["issues"] if issue["code"] == "D7"]
+            by_message = {issue["message"]: issue["severity"] for issue in d7}
+            self.assertEqual(by_message.get("[hw:V29a] L10: casex"), "ERROR")
+            self.assertEqual(by_message.get("[hw:V29a] L11: hw review"), "WARN")
+            self.assertEqual(by_message.get("[core:R02] L12: core review"), "WARN")
+            self.assertEqual(by_message.get("[habits:R57] L13: habits review"), "INFO")
+
+    def test_clean_windows_recycle_error_message_mentions_260_char_limit_without_permanent_flag(self):
+        if os.name != "nt":
+            self.skipTest("Windows-only Recycle Bin helper")
+        import workbench_clean
+
+        fake_windll = mock.MagicMock()
+        fake_windll.shell32.SHFileOperationW.return_value = 1
+        with mock.patch.object(workbench_clean.ctypes, "windll", fake_windll):
+            with self.assertRaises(OSError) as ctx:
+                workbench_clean._send_to_recycle_bin_windows(Path(__file__).resolve())
+        message = str(ctx.exception)
+        self.assertIn("未永久删除", message)
+        self.assertIn(
+            "可能是超过 Windows 260 字符路径上限或网络/虚拟盘不支持回收站，请缩短路径或人工确认清理",
+            message,
+        )
+        source = (SCRIPTS_DIR / "workbench_clean.py").read_text(encoding="utf-8")
+        self.assertNotIn("--permanent", source)
 
 
 if __name__ == "__main__":

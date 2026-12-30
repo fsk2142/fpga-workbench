@@ -5,9 +5,11 @@
 ## 1. 复现命令
 
 ```powershell
-pwsh -NoProfile -File verif/run_all.ps1
+# 在子系统根目录执行（底层脚本：verif/run_all.ps1）
+python -B <skill>/scripts/fsk_wb.py run sim @@MODULE@@
 ```
 
+底层脚本：`verif/run_all.ps1`。
 产物（`work/`、日志、UCDB 与 `summary.json`）默认写入 `../build/@@MODULE@@/verif/`。
 
 ## 2. 仿真结果

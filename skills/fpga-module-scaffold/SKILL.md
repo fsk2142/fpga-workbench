@@ -24,6 +24,6 @@ python -B "<rtl-skill>/scripts/fsk_wb.py" new --kind board --subsystem "<subsyst
 
 1. 核对 `.fpga-workbench.json` 元数据（`kind`、`top`、`spec`、`clocks`、`part`）。检查标准目录、`spec/` 三件套（`spec.md`、`pitfalls.md`、`lint.md`）和 `README.md` 登记。
 2. 依照 [fpga-rtl-rules](../fpga-rtl-rules/SKILL.md) 对新增自有 RTL 执行只读 `core` 与 `habits` 检查。
-3. 依照 [fpga-verif-flow](../fpga-verif-flow/SKILL.md) 核对双 TB、文件清单和预期行为，再执行 `verif/run_all.ps1`（产物默认输出至 `../build/<module>/verif/`）。
-4. 依照 [fpga-synth-audit](../fpga-synth-audit/SKILL.md) 核对器件、约束和时钟关系，再执行 `synth/run_synth.ps1`（产物默认输出至 `../build/<module>/synth/`，报告归档至 `synth/reports/`）。
+3. 依照 [fpga-verif-flow](../fpga-verif-flow/SKILL.md) 核对双 TB、文件清单和预期行为，再执行 `fsk_wb.py run sim <module>`（一级推荐命令；底层调用 `verif/run_all.ps1`，产物输出至 `<subsystem>/build/<module>/verif/`）；`est-timing` 前置快筛、缓存与参数契约见 [workspace-hygiene.md](../../rules/workspace-hygiene.md)。
+4. 依照 [fpga-synth-audit](../fpga-synth-audit/SKILL.md) 核对器件、约束和时钟关系，再执行 `fsk_wb.py run synth <module>`（一级推荐命令；底层调用 `synth/run_synth.tcl` / `synth/run_synth.ps1`，产物输出至 `<subsystem>/build/<module>/synth/`，报告归档至 `synth/reports/`）；`est-timing` 前置门禁与参数契约同见 [workspace-hygiene.md](../../rules/workspace-hygiene.md)。
 5. 使用 `fsk_wb.py doc update-verif`、`fsk_wb.py doc update-synth` 和 `fsk_wb.py doc sync-lint <module> --check` 更新文档，最后运行 `fsk_wb.py doctor --strict` 验收。

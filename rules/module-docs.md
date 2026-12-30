@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/spec/*.md, **/synth/*.md, **/verif/*.md, **/doc/*.md"
+globs: "**/spec/*.md, **/synth/*.md, **/verif/*.md, **/doc/*.md, **/DEV_LOG.md, **/README.md, **/HANDOFF.md"
 ---
 
 # 模块与板级文档分工
@@ -13,7 +13,7 @@ globs: "**/spec/*.md, **/synth/*.md, **/verif/*.md, **/doc/*.md"
 | --- | --- | --- |
 | `README.md` | 子系统总览、模块与板级工程清单、常用命令 | 原地覆盖 |
 | `HANDOFF.md` | 定版交接基线、五项统一契约与验收清单 | 原地覆盖 |
-| `DEV_LOG.md` | 开发全过程架构选型决策（`ADR`：为何选 A、收益与代价、为何不选 B/C）、关键排错与踩坑复盘（`ISS`：现象/根因/修法/防复发）与待优化折中项（`TD`），通过 `fsk_wb.py doc add-adr` / `add-issue` 自动递增编号并刷新速查索引 | 长期沉淀、不设 120 行上限；单模块仍生效的简明防雷条目同步摘要到模块 `spec/pitfalls.md` |
+| `DEV_LOG.md` | 开发全过程架构选型决策（`ADR`：为何选 A、收益与代价、为何不选 B/C）、关键排错与踩坑复盘（`ISS`：现象/根因/修法/防复发）与待优化折中项（`TD`），通过 `fsk_wb.py doc add-adr` / `add-issue` / `add-td` 自动递增编号并刷新速查索引 | 长期沉淀、不设 120 行上限；单模块仍生效的简明防雷条目同步摘要到模块 `spec/pitfalls.md` |
 
 ## 独立 IP 模块（5 份标准文档）
 

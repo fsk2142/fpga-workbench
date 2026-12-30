@@ -6,8 +6,11 @@
 ## 1. 复现命令
 
 ```powershell
-pwsh -NoProfile -File synth/run_synth.ps1
+# 在子系统根目录执行（底层脚本：synth/run_synth.ps1）
+python -B <skill>/scripts/fsk_wb.py run synth @@MODULE@@
 ```
+
+底层脚本：`synth/run_synth.ps1`。
 
 ## 2. 资源与时序汇总
 

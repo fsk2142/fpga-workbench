@@ -1,6 +1,7 @@
 """Tests for doctor, clean, doc, scaffold kinds, and hook hygiene checks."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -147,7 +148,7 @@ class WorkbenchHygieneTest(unittest.TestCase):
         mock = self.root / "mock_vivado.cmd"
         mock.write_text("@echo off\r\necho cwd=%CD%>vivado_cwd.txt\r\nexit /b 0\r\n", encoding="utf-8")
 
-        res_synth = self.run_cli("run", "synth", str(sub / "demo_ip"), "--vivado", str(mock))
+        res_synth = self.run_cli("run", "synth", str(sub / "demo_ip"), "--vivado", str(mock), "--skip-est")
         self.assertEqual(res_synth.returncode, 0, res_synth.stderr)
         synth_cwd = (sub / "build/demo_ip/synth/vivado_cwd.txt").read_text(encoding="utf-8").strip()
         self.assertEqual(synth_cwd, f"cwd={sub / 'build' / 'demo_ip' / 'synth'}")
@@ -436,6 +437,127 @@ class WorkbenchHygieneTest(unittest.TestCase):
         self.assertEqual(res_init.returncode, 0, res_init.stderr)
         self.assertIn("DEV_LOG.md", json.loads(res_init.stdout)["created"])
         self.assertTrue((sub2 / "DEV_LOG.md").is_file())
+
+    def test_doc_reproduction_commands_use_fsk_wb_run_and_add_td(self):
+        sub = self.root / "run_doc_sub"
+        self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub)).returncode, 0)
+        self.assertEqual(
+            self.run_cli("new", "--kind", "module", "--subsystem", str(sub), "--name", "demo_ip", "--clock", "i_clk=8").returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_cli("new", "--kind", "board", "--subsystem", str(sub), "--name", "demo_top_prj").returncode,
+            0,
+        )
+        mod = sub / "demo_ip"
+        board = sub / "demo_top_prj"
+
+        verif_tmpl = (mod / "verif/verif.md").read_text(encoding="utf-8")
+        self.assertIn("fsk_wb.py run sim demo_ip", verif_tmpl)
+        self.assertIn("verif/run_all.ps1", verif_tmpl)
+        synth_tmpl = (mod / "synth/synth.md").read_text(encoding="utf-8")
+        self.assertIn("fsk_wb.py run synth demo_ip", synth_tmpl)
+        self.assertIn("synth/run_synth.ps1", synth_tmpl)
+
+        reports = mod / "synth/reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        util_rpt = reports / "utilization.rpt"
+        util_rpt.write_text(
+            "| Slice LUTs* | 123 | 0 | 63400 |\n| Slice Registers | 456 | 0 | 126800 |\n"
+            "| Register as Latch | 0 |\n| Block RAM Tile | 1.5 |\n| DSPs | 0 |\n",
+            encoding="utf-8",
+        )
+        (reports / "timing_summary.rpt").write_text(
+            "Design Timing Summary\n---------------------\n"
+            "  1.234  0.000  0  500  0.055  0.000  0  500\nLogic Levels: 4\n",
+            encoding="utf-8",
+        )
+        res_synth = self.run_cli("doc", "update-synth", str(mod))
+        self.assertEqual(res_synth.returncode, 0, res_synth.stderr)
+        synth_md = (mod / "synth/synth.md").read_text(encoding="utf-8")
+        self.assertIn("python -B <skill>/scripts/fsk_wb.py run synth demo_ip", synth_md)
+        self.assertIn("synth/run_synth.ps1", synth_md)
+
+        rtl = mod / "rtl/demo_ip.sv"
+        rtl.write_text(rtl.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        old = util_rpt.stat().st_mtime - 100
+        os.utime(util_rpt, (old, old))
+        res_stale = self.run_cli("doc", "update-synth", str(mod))
+        self.assertEqual(res_stale.returncode, 0, res_stale.stderr)
+        self.assertIn("fsk_wb.py run synth demo_ip", res_stale.stderr)
+
+        res_verif = self.run_cli("doc", "update-verif", str(mod))
+        self.assertEqual(res_verif.returncode, 0, res_verif.stderr)
+        verif_md = (mod / "verif/verif.md").read_text(encoding="utf-8")
+        self.assertIn("python -B <skill>/scripts/fsk_wb.py run sim demo_ip", verif_md)
+        self.assertIn("verif/run_all.ps1", verif_md)
+
+        res_impl = self.run_cli("doc", "update-impl", str(board), "--date", "2026-12-30")
+        self.assertEqual(res_impl.returncode, 0, res_impl.stderr)
+        impl_md = (board / "doc/impl.md").read_text(encoding="utf-8")
+        self.assertIn("python -B <skill>/scripts/fsk_wb.py run board demo_top_prj --step create", impl_md)
+        self.assertIn("python -B <skill>/scripts/fsk_wb.py run board demo_top_prj --step bit", impl_md)
+        self.assertIn("prj/run_vivado.ps1", impl_md)
+
+        dev_log = sub / "DEV_LOG.md"
+        self.assertIn("<!-- DEV_LOG_TD_END -->", dev_log.read_text(encoding="utf-8"))
+        res_td1 = self.run_cli(
+            "doc", "add-td", str(mod),
+            "--modules", "demo_ip",
+            "--tradeoff", "先单拍实现",
+            "--trigger", "频率提升到 250MHz",
+            "--ref", "ADR-001",
+            "--date", "2026-12-30",
+        )
+        self.assertEqual(res_td1.returncode, 0, res_td1.stderr)
+        self.assertIn("TD-001", res_td1.stdout)
+        text1 = dev_log.read_text(encoding="utf-8")
+        self.assertIn("**最后更新**：2026-12-30", text1)
+        self.assertIn("| `TD-001` | 2026-12-30 | 折中项 | `demo_ip` | 先单拍实现 | 待优化 |", text1)
+        self.assertIn("| `TD-001` | `demo_ip` | 先单拍实现 | 频率提升到 250MHz | ADR-001 |", text1)
+        self.assertLess(text1.index("| `TD-001` | `demo_ip` |"), text1.index("<!-- DEV_LOG_TD_END -->"))
+
+        res_td2 = self.run_cli(
+            "doc", "add-td", str(mod),
+            "--modules", "demo_ip",
+            "--tradeoff", "第二项折中",
+            "--trigger", "后续优化",
+            "--date", "2026-12-31",
+        )
+        self.assertEqual(res_td2.returncode, 0, res_td2.stderr)
+        self.assertIn("TD-002", res_td2.stdout)
+        text2 = dev_log.read_text(encoding="utf-8")
+        self.assertIn("**最后更新**：2026-12-31", text2)
+        self.assertIn("| `TD-002` | `demo_ip` | 第二项折中 | 后续优化 | - |", text2)
+        self.assertLess(text2.index("TD-002"), text2.index("<!-- DEV_LOG_TD_END -->"))
+
+    def test_doc_devlog_commands_reject_non_subsystem_target(self):
+        solo = self.root / "solo_mod"
+        (solo / "rtl").mkdir(parents=True)
+        (solo / ".fpga-workbench.json").write_text(
+            json.dumps({
+                "kind": "module",
+                "name": "solo_mod",
+                "top": "solo_mod",
+                "clocks": {"i_clk": "8"},
+                "part": "xc7a100tfgg484-2",
+            }),
+            encoding="utf-8",
+        )
+        cases = [
+            ("add-adr", ["--title", "t", "--modules", "solo_mod", "--context", "c", "--chosen", "a", "--benefits", "b", "--rejected", "r"]),
+            ("add-issue", ["--title", "t", "--modules", "solo_mod", "--symptom", "s", "--cause", "c", "--fix", "f"]),
+            ("add-td", ["--modules", "solo_mod", "--tradeoff", "x", "--trigger", "y"]),
+        ]
+        for subcmd, extra in cases:
+            with self.subTest(subcmd=subcmd):
+                res = self.run_cli("doc", subcmd, str(solo), *extra)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(
+                    "未找到 kind=subsystem 的子系统根目录，禁止在模块目录内创建 DEV_LOG.md",
+                    res.stderr,
+                )
+                self.assertFalse((solo / "DEV_LOG.md").exists())
 
 
 if __name__ == "__main__":

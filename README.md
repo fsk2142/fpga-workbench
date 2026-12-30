@@ -65,6 +65,8 @@ python -B scripts/fsk_wb.py clean "C:\Work\demo" --dry-run
 python -B scripts/fsk_wb.py status "C:\Work\demo" --json
 ```
 
+仿真/综合/板级统一通过 `fsk_wb.py run sim <module>` / `run synth <module>` / `run board <prj> --step <create|bit|synth>` 执行（模块内 `verif/run_all.ps1`、`synth/run_synth.ps1`、`prj/run_vivado.ps1` 仅作底层脚本）；标准四级开发验证闭环、`est-timing` 退出码与参数契约统一见 [rules/workspace-hygiene.md](rules/workspace-hygiene.md)。
+
 `new` 需要同级脚手架 Skill。默认的 `register` 支持多时钟，`fsm` 和 `axis` 生成单时钟 RTL 和对应的功能与覆盖 TB。可选的 `check --profile semantic`、`doctor --semantic`、`gate` 与 Antigravity 编辑后 hook（检测到 `pyslang >= 12.3` 默认自启，可设 `FSK_WB_HOOK_SEMANTIC=0` 关闭）需要 Python 3.11+ 和 `pyslang 12.3+`，提供 M01–M29（37 条原子规则）语义检查，详见 [语义检查](skills/fpga-rtl-rules/references/semantic-checks.md)；默认静态检查路径不导入 pyslang。`doctor` 文本输出默认按规则聚合 `INFO` 告警以免淹没 `ERROR`/`WARN`，传 `--verbose` 可展开逐行明细（`--json` 始终输出全量明细）。直接调用 `scaffold_module.py` 时可用 `--rtl-rules-dir` 指定模板所在技能。
 
 ## 定位与适用边界

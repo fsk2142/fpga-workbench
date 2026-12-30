@@ -206,7 +206,10 @@ def _send_to_recycle_bin_windows(path: Path) -> None:
 
     rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if rc != 0 or op.fAnyOperationsAborted or path.exists():
-        raise OSError(f"Windows 回收站移动失败（SHFileOperationW rc={rc}，已中止且未永久删除）")
+        raise OSError(
+            f"Windows 回收站移动失败（SHFileOperationW rc={rc}，已中止且未永久删除）；"
+            "可能是超过 Windows 260 字符路径上限或网络/虚拟盘不支持回收站，请缩短路径或人工确认清理"
+        )
 
 
 def _safe_remove_item(item: Path) -> None:

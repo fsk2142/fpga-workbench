@@ -687,7 +687,7 @@ def cmd_update_synth(args) -> int:
         rtl_dir = module / "rtl"
         latest_rtl = max((p.stat().st_mtime_ns for p in rtl_dir.rglob("*") if p.is_file()), default=0) if rtl_dir.is_dir() else 0
         if latest_rtl and util_path.stat().st_mtime_ns < latest_rtl:
-            print(f"[WARN] {util_path} 早于 RTL 修改时间，请重新运行 synth/run_synth.ps1。", file=sys.stderr)
+            print(f"[WARN] {util_path} 早于 RTL 修改时间，请重新运行 fsk_wb.py run synth {module.name}。", file=sys.stderr)
         cmd_match = re.search(r"^\|\s*Command\s*:\s*report_utilization\s+-file\s+(.+)$", util_path.read_text(encoding="utf-8-sig", errors="replace"), re.M)
         if cmd_match:
             cmd_target = cmd_match.group(1).strip().replace("\\", "/")
@@ -777,8 +777,11 @@ def cmd_update_synth(args) -> int:
         f"- **器件**：`{part}` ｜ **顶层**：`{top}` ｜ **时钟约束**：{clocks}\n\n"
         "## 1. 复现命令\n\n"
         "```powershell\n"
-        "pwsh -NoProfile -File synth/run_synth.ps1\n"
+        "# 在子系统根目录执行（底层脚本：synth/run_synth.ps1）\n"
+        f"python -B <skill>/scripts/fsk_wb.py run synth {module.name}\n"
         "```\n\n"
+        "底层脚本：`synth/run_synth.ps1`（`run synth` 自动调用并隔离产物至 `../build/"
+        f"{module.name}/synth/`）。\n\n"
         "## 2. 资源与时序汇总\n\n"
         "| 类别 | 指标 | 实测值 | 原始报告 |\n"
         "| --- | --- | --- | --- |\n"
@@ -880,9 +883,11 @@ def cmd_update_impl(args) -> int:
         f"- **器件**：`{part}` ｜ **顶层**：`{top}` ｜ **主时钟**：{clocks}\n\n"
         "## 1. 复现命令\n\n"
         "```powershell\n"
-        "pwsh -NoProfile -File prj/run_vivado.ps1 -Step create\n"
-        "pwsh -NoProfile -File prj/run_vivado.ps1 -Step bit\n"
+        "# 在子系统根目录执行（底层脚本：prj/run_vivado.ps1）\n"
+        f"python -B <skill>/scripts/fsk_wb.py run board {board.name} --step create\n"
+        f"python -B <skill>/scripts/fsk_wb.py run board {board.name} --step bit\n"
         "```\n\n"
+        "底层脚本：`prj/run_vivado.ps1`（`-Step create` / `-Step bit`）。\n\n"
         "## 2. 资源与布线后时序汇总\n\n"
         "| 类别 | 指标 | 实测值 | 原始报告 |\n"
         "| --- | --- | --- | --- |\n"
@@ -1073,8 +1078,10 @@ def cmd_update_verif(args) -> int:
         f"- **结论**：{status} ｜ **日期**：{run_date} ｜ **工具**：{tool} ｜ `rtl_sha256: {rtl_hash}`\n\n"
         "## 1. 复现命令\n\n"
         "```powershell\n"
-        "pwsh -NoProfile -File verif/run_all.ps1\n"
+        "# 在子系统根目录执行（底层脚本：verif/run_all.ps1）\n"
+        f"python -B <skill>/scripts/fsk_wb.py run sim {module.name}\n"
         "```\n\n"
+        "底层脚本：`verif/run_all.ps1`。\n"
         "产物（`work/`、日志、UCDB 与 `summary.json`）默认写入 `../build/"
         f"{module.name}/verif/`。\n\n"
         "## 2. 仿真结果\n\n"
@@ -1291,7 +1298,7 @@ def _resolve_subsystem_root(target: Path) -> Path:
         manifest = load_manifest(cand)
         if manifest and manifest.get("kind") == "subsystem":
             return cand
-    return cur
+    raise ValueError("未找到 kind=subsystem 的子系统根目录，禁止在模块目录内创建 DEV_LOG.md")
 
 
 def _md_cell(text: str) -> str:
@@ -1378,6 +1385,54 @@ def cmd_add_issue(args) -> int:
         f"- **验证与防复发**：{args.verify.strip()}\n\n"
     )
     text = _insert_before_marker(text, "<!-- DEV_LOG_ISS_END -->", "## 三、", entry)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Appended {code} to {path}")
+    return 0
+
+
+def _insert_td_row(text: str, row: str) -> str:
+    marker = "<!-- DEV_LOG_TD_END -->"
+    if marker in text:
+        return text.replace(marker, row + marker, 1)
+    heading = "## 三、待后续优化 / 已知折中项（Open Trade-offs）"
+    if heading in text:
+        sec_start = text.find(heading)
+        after = text[sec_start + len(heading):]
+        nxt = re.search(r"^##\s+", after, re.MULTILINE)
+        sec_end = sec_start + len(heading) + (nxt.start() if nxt else len(after))
+        section = text[sec_start:sec_end].rstrip()
+        rebuilt = section + "\n" + row
+        if nxt:
+            return text[:sec_start] + rebuilt + "\n" + after[nxt.start():]
+        return text[:sec_start] + rebuilt + "\n"
+    return (
+        text.rstrip()
+        + "\n\n"
+        + heading
+        + "\n\n| 编号 | 涉及模块 | 当前折中方案 | 后续优化触发条件 | 关联记录 |\n"
+        + "| --- | --- | --- | --- | --- |\n"
+        + row
+    )
+
+
+def cmd_add_td(args) -> int:
+    entry_date = args.date or date.today().isoformat()
+    path, text = _load_or_init_dev_log(args.target, entry_date)
+    nums = [int(m) for m in re.findall(r"\bTD-(\d+)\b", text)]
+    next_id = max(nums, default=0) + 1
+    code = f"TD-{next_id:03d}"
+
+    idx_row = (
+        f"| `{code}` | {entry_date} | 折中项 | `{_md_cell(args.modules)}` | "
+        f"{_md_cell(args.tradeoff)} | 待优化 |\n"
+    )
+    text = _insert_before_marker(text, "<!-- DEV_LOG_INDEX_END -->", "## 一、", idx_row)
+
+    row = (
+        f"| `{code}` | `{_md_cell(args.modules)}` | {_md_cell(args.tradeoff)} | "
+        f"{_md_cell(args.trigger)} | {_md_cell(getattr(args, 'ref', '-'))} |\n"
+    )
+    text = _insert_td_row(text, row)
     path.write_text(text, encoding="utf-8", newline="\n")
     print(f"Appended {code} to {path}")
     return 0
@@ -1478,6 +1533,14 @@ def main(argv=None) -> int:
     p_iss.add_argument("--commit", default="-", help="关联提交/版本")
     p_iss.add_argument("--date", default=None, help="日期 YYYY-MM-DD（默认当天）")
 
+    p_td = sub.add_parser("add-td", help="向子系统 DEV_LOG.md 追加一条待优化折中项（TD）并更新索引")
+    p_td.add_argument("target", type=Path, help="子系统根目录（或子系统内任意模块目录）")
+    p_td.add_argument("--modules", required=True, help="涉及模块名")
+    p_td.add_argument("--tradeoff", required=True, help="当前折中方案")
+    p_td.add_argument("--trigger", required=True, help="后续优化触发条件")
+    p_td.add_argument("--ref", default="-", help="关联记录（ADR/ISS/提交等，默认 -）")
+    p_td.add_argument("--date", default=None, help="日期 YYYY-MM-DD（默认当天）")
+
     args = parser.parse_args(argv)
     dispatch = {
         "update-synth": cmd_update_synth,
@@ -1488,6 +1551,7 @@ def main(argv=None) -> int:
         "add-pitfall": cmd_add_pitfall,
         "add-adr": cmd_add_adr,
         "add-issue": cmd_add_issue,
+        "add-td": cmd_add_td,
     }
     try:
         return dispatch[args.subcommand](args)

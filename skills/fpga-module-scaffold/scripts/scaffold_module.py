@@ -447,6 +447,7 @@ def create_subsystem(subsystem: Path):
                 "## 三、待后续优化 / 已知折中项（Open Trade-offs）\n\n"
                 "| 编号 | 涉及模块 | 当前折中方案 | 后续优化触发条件 | 关联记录 |\n"
                 "| --- | --- | --- | --- | --- |\n"
+                "<!-- DEV_LOG_TD_END -->\n"
             )
         dev_log.write_text(dev_log_text, encoding="utf-8", newline="\n")
     return subsystem
