@@ -709,12 +709,17 @@ class WorkbenchHygieneTest(unittest.TestCase):
             self.assertIn(rid, workbench_doc._OOC_BLOCKING_IDS)
         self.assertIn("TIMING-42", workbench_doc._BOARD_METHODOLOGY_BLOCKING_IDS)
 
-        # 2b) RQA parser & Last Mile readiness in cmd_update_impl
+        # 2b) RQA parser handles real Vivado descriptive score cell and Overall QoR Assessment header
         rqa_file = self.root / "rqa_test.rpt"
-        rqa_file.write_text("| Assessment Score | 4 |\n", encoding="utf-8")
+        rqa_file.write_text(
+            "| QoR Assessment Score | 3 - Design runs have a small chance of success |\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(workbench_doc.parse_rqa_report(rqa_file), {"score": 3})
+        rqa_file.write_text("| Overall QoR Assessment | 4 - Good chance of timing closure |\n", encoding="utf-8")
         self.assertEqual(workbench_doc.parse_rqa_report(rqa_file), {"score": 4})
 
-        # 2c) D4 set_bus_skew without set_max_delay -datapath_only, TIMING-42 get_pins, and TB output-sampling exemption
+        # 2c) D4 set_bus_skew without set_max_delay -datapath_only, TIMING-42 get_pins (exempting get_clocks -of_objects), and TB local exemptions
         sub_xdc = self.root / "v040_xdc_sub"
         self.assertEqual(self.run_cli("new", "--kind", "subsystem", "--subsystem", str(sub_xdc)).returncode, 0)
         self.assertEqual(
@@ -733,7 +738,13 @@ class WorkbenchHygieneTest(unittest.TestCase):
         (bmod / "verif/tb_sample_ok.sv").write_text(
             "module tb_ok;\n"
             "  task automatic sample_out(output logic [7:0] obs);\n"
+            "    int cyc;\n"
+            "    logic [7:0] exp_data;\n"
+            "    logic pkt_last;\n"
+            "    @(posedge i_clk_a) cyc = cyc + 1;\n"
             "    @(posedge i_clk_a);\n"
+            "    exp_data = ref_queue[idx];\n"
+            "    pkt_last = (k == len - 1);\n"
             "    obs = o_tdata;\n"
             "  endtask\n"
             "endmodule\n",
@@ -743,6 +754,16 @@ class WorkbenchHygieneTest(unittest.TestCase):
         self.assertTrue(any(i["code"] == "D4" and "set_bus_skew" in i["message"] for i in b_issues), b_issues)
         self.assertFalse(any(i["code"] == "D4" and "阻塞赋值" in i["message"] for i in b_issues), b_issues)
 
+        # Nested get_clocks -of_objects [get_pins ...] must NOT trigger TIMING-42
+        bxdc.write_text(
+            bxdc.read_text(encoding="utf-8")
+            + "\nset_max_delay -datapath_only 4.0 -from [get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]] -to [get_clocks i_clk_b]\n",
+            encoding="utf-8",
+        )
+        b_issues_ok = json.loads(self.run_cli("doctor", str(bmod), "--skip-core", "--json").stdout)["issues"]
+        self.assertFalse(any(i["code"] == "D4" and "TIMING-42" in i["message"] for i in b_issues_ok), b_issues_ok)
+
+        # Direct outer get_pins MUST trigger TIMING-42
         bxdc.write_text(
             bxdc.read_text(encoding="utf-8") + "\nset_max_delay -datapath_only 4.0 -from [get_pins u_a/Q] -to [get_cells u_b]\n",
             encoding="utf-8",

@@ -92,8 +92,8 @@ def parse_rqa_report(path: Path):
         return None
     text = path.read_text(encoding="utf-8-sig", errors="replace")
     patterns = (
-        r"(?i)(?:QoR\s+)?Assessment\s+Score\s*[:=]\s*([1-5])\b",
-        r"(?i)\|\s*(?:RQA|QoR\s+Assessment|Assessment)\s+Score\s*\|\s*([1-5])\s*\|",
+        r"(?i)\|\s*(?:Overall\s+)?(?:RQA|QoR\s+Assessment|Assessment)(?:\s+Score)?\s*\|\s*([1-5])\b[^|\n]*\|",
+        r"(?i)(?:Overall\s+)?(?:QoR\s+)?Assessment\s+Score\s*[:=]\s*([1-5])\b",
         r"(?i)\bRQA\s+Score\s*[:=]\s*([1-5])\b",
     )
     score = None

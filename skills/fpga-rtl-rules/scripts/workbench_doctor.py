@@ -618,11 +618,11 @@ def _audit_xdc_max_delay_datapath(active: str, rel_xdc: str, scope_label: str, i
         has_dp = "-datapath_only" in tokens[1:]
         if has_dp:
             has_max_delay_dp = True
-            # UG903 TIMING-42: set_max_delay -datapath_only -from [get_pins ...] 会引发路径分段并绕过时钟组优先级
+            # UG903 TIMING-42: 仅当 -from 最外层查询为 get_pins 时预警路径分段（放行 get_clocks -of_objects [get_pins ...]）
             if not warned_pin_seg:
                 for idx, tok in enumerate(tokens[1:], start=1):
                     if tok in ("-from", "-rise_from", "-fall_from") and idx + 1 < len(tokens):
-                        if re.search(r"\bget_pins\b", tokens[idx + 1]):
+                        if re.match(r"^[\[{]?\s*get_pins\b", tokens[idx + 1].strip()):
                             warned_pin_seg = True
                             _add_issue(
                                 issues,
@@ -1248,17 +1248,20 @@ def _check_module(mod_dir: Path, root: Path, issues, rtl_index: dict, dfv_sink=N
                     if hit_match is not None:
                         lhs_tok = hit_match.group(1)
                         rhs_tok = hit_match.group(2)
-                        is_dut_input_lhs = bool(
+                        lhs_base = lhs_tok.split("[")[0]
+                        is_tb_local_lhs = bool(
+                            re.match(r"^(?:exp|got|obs|cap|mon|ref|tmp|cur|next|prev|pkt|chk)_", lhs_base, re.I)
+                        )
+                        is_dut_input_lhs = (not is_tb_local_lhs) and bool(
                             re.match(r"^(?:i_|s_|dut\.|u_dut\.|vif\.)", lhs_tok)
-                            or re.search(r"(?:^|_)(?:t?valid|t?ready|t?data|t?last|t?keep|t?user|rst|rst_n|aresetn|en|req|wr_en|rd_en|awvalid|wvalid|arvalid|bready|rready)$", lhs_tok.split("[")[0], re.I)
+                            or re.search(
+                                r"(?:^|_)(?:t?valid|t?ready|t?data|t?last|t?keep|t?user|rst|rst_n|aresetn|en|req|wr_en|rd_en|awvalid|wvalid|arvalid|bready|rready)$",
+                                lhs_base,
+                                re.I,
+                            )
                         )
                         reads_dut_output_rhs = bool(re.search(r"\b(?:o_|m_)[A-Za-z0-9_]+\b", rhs_tok))
-                        if m_single is not None and not reads_dut_output_rhs:
-                            is_blocking_drive = True
-                        elif m_two is not None and is_dut_input_lhs and not reads_dut_output_rhs:
-                            is_blocking_drive = True
-                        else:
-                            is_blocking_drive = False
+                        is_blocking_drive = is_dut_input_lhs and not reads_dut_output_rhs
                         if is_blocking_drive:
                             _add_issue(
                                 issues,
